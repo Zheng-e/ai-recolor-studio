@@ -49,6 +49,11 @@ def on_startup():
     STORE.restore_from_disk()
 
 
+@app.on_event('shutdown')
+def on_shutdown():
+    RUNNER.shutdown()
+
+
 STATIC_DIR = Path(__file__).resolve().parent.parent / 'frontend'
 if STATIC_DIR.exists():
     app.mount('/static', StaticFiles(directory=str(STATIC_DIR)), name='static')
@@ -163,6 +168,7 @@ def create_job(
             api_model=api_model,
         )
     except (ColorParseError, ValueError) as exc:
+        shutil.rmtree(job_image_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {'job_id': job_id}
 
@@ -326,6 +332,7 @@ def health() -> dict:
         'ok': True,
         'server_id': SERVER_ID,
         'server_name': SERVER_NAME,
+        'comfyui_ok': RUNNER.client.check_health(),
         'running_jobs': sum(1 for job in jobs if job.status == 'running'),
         'queued_jobs': sum(1 for job in jobs if job.status == 'queued'),
         'total_jobs': len(jobs),

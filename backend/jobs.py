@@ -35,6 +35,8 @@ class JobRecord:
     guidance: float = 3.5
     steps: int = 20
     steps_8: int = 8
+    enable_lora: bool = False
+    enable_8_step_lora: bool = False
     target_width: int = 1601
     target_height: int = 2086
     # engine fields
@@ -61,7 +63,7 @@ class JobStore:
         self._recalculate(record)
         with self._lock:
             self._jobs[job_id] = record
-        self._persist(record)
+            self._persist(record)
         return record
 
     def get(self, job_id: str) -> Optional[JobRecord]:
@@ -77,8 +79,8 @@ class JobStore:
                 setattr(job, key, value)
             job.updated_at = kwargs.get('updated_at', time.time())
             self._recalculate(job)
-        self._persist(job)
-        return job
+            self._persist(job)
+            return job
 
     def update_combo(self, job_id: str, image_index: int, color_index: int, **kwargs) -> Optional[JobRecord]:
         with self._lock:
@@ -91,8 +93,29 @@ class JobStore:
             combo.update(kwargs)
             job.updated_at = time.time()
             self._recalculate(job)
-        self._persist(job)
-        return job
+            self._persist(job)
+            return job
+
+    def reset_uncompleted_combos(self, job_id: str) -> Optional[JobRecord]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            for combo in job.combos:
+                if combo.get('status') != 'completed':
+                    combo.update({
+                        'status': 'queued',
+                        'error': None,
+                        'started_at': None,
+                        'finished_at': None,
+                        'output_files': [],
+                        'actual_engine': None,
+                        'fallback_reason': None,
+                    })
+            job.updated_at = time.time()
+            self._recalculate(job)
+            self._persist(job)
+            return job
 
     def list(self) -> List[JobRecord]:
         with self._lock:
@@ -103,16 +126,20 @@ class JobStore:
             if job_id not in self._jobs:
                 return False
             del self._jobs[job_id]
-        from .persistence import delete_job_record
-        delete_job_record(job_id)
-        return True
+            from .persistence import delete_job_record
+            delete_job_record(job_id)
+            return True
 
     def to_dict(self, job_id: str) -> Optional[Dict]:
         job = self.get(job_id)
         return asdict(job) if job else None
 
     def restore_from_disk(self) -> None:
-        from .persistence import list_all_job_records, save_job_record
+        from .persistence import list_all_job_records, recover_tmp_files, save_job_record
+        recovered = recover_tmp_files()
+        if recovered:
+            import logging
+            logging.getLogger(__name__).info('Recovered %d job records from tmp files', recovered)
         for record in list_all_job_records():
             if record.status in ('running', 'cancelling'):
                 record.status = 'paused'

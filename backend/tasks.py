@@ -31,7 +31,7 @@ from .workflow import build_prompt, load_workflow, sanitize_prompt_template
 
 logger = logging.getLogger(__name__)
 
-SAFETY_ERROR_KEYWORDS = ('sexual', 'safety', 'policy', 'moderation', 'content', '风控', '安全')
+SAFETY_ERROR_KEYWORDS = ('sexual', 'safety violation', 'moderation', 'blocked', '风控', '安全审查')
 
 
 def _parse_colors_text(text: str, source: str = '颜色文本') -> Tuple[str, List[Tuple[str, str]]]:
@@ -74,6 +74,10 @@ class TaskRunner:
 
         self._local_worker = threading.Thread(target=self._local_worker_loop, daemon=True)
         self._local_worker.start()
+
+    def shutdown(self, wait: bool = True) -> None:
+        self._api_executor.shutdown(wait=wait, cancel_futures=True)
+        self._api_job_executor.shutdown(wait=wait, cancel_futures=True)
 
     def submit(
         self,
@@ -118,6 +122,8 @@ class TaskRunner:
             guidance=guidance,
             steps=steps,
             steps_8=steps_8,
+            enable_lora=enable_lora,
+            enable_8_step_lora=enable_8_step_lora,
             target_width=target_width,
             target_height=target_height,
             engine=engine,
@@ -129,10 +135,14 @@ class TaskRunner:
         with self._cancel_lock:
             self._cancel_events[job.job_id] = cancel_event
 
-        if engine == 'api':
-            self._api_job_executor.submit(self._run_api_job, job.job_id, cancel_event)
-        else:
-            self._local_queue.put((job.job_id, cancel_event))
+        try:
+            if engine == 'api':
+                self._api_job_executor.submit(self._run_api_job, job.job_id, cancel_event)
+            else:
+                self._local_queue.put((job.job_id, cancel_event))
+        except Exception:
+            self._cleanup_cancel_event(job.job_id)
+            raise
         return job.job_id
 
     def cancel(self, job_id: str) -> bool:
@@ -157,18 +167,9 @@ class TaskRunner:
         if not self._verify_upload_files(job_id):
             return False
 
-        for combo in job.combos:
-            if combo.get('status') != 'completed':
-                combo.update({
-                    'status': 'queued',
-                    'error': None,
-                    'started_at': None,
-                    'finished_at': None,
-                    'output_files': [],
-                    'actual_engine': None,
-                    'fallback_reason': None,
-                })
-        self.store.update(job_id, status='queued', message='已重新加入队列', cancelled=False, error=None, combos=job.combos)
+        # 原子地重置未完成的 combos，避免 get/update 之间的数据竞争
+        self.store.reset_uncompleted_combos(job_id)
+        self.store.update(job_id, status='queued', message='已重新加入队列', cancelled=False, error=None)
 
         cancel_event = threading.Event()
         with self._cancel_lock:
@@ -204,6 +205,15 @@ class TaskRunner:
         output_root = Path(job.output_dir or self.default_output_dir / job_id)
         output_root.mkdir(parents=True, exist_ok=True)
 
+        # 快速健康检查：ComfyUI 不可达则立即失败
+        if not self.client.check_health():
+            self.store.update(job_id, status='failed', message='ComfyUI 服务不可达，请检查 ComfyUI 是否运行')
+            self._finish_job(job_id, cancel_event)
+            return
+
+        consecutive_failures = 0
+        max_consecutive_failures = 3
+
         for combo in list(job.combos):
             latest = self.store.get(job_id)
             if not latest:
@@ -215,6 +225,25 @@ class TaskRunner:
             current = self._get_combo(latest, combo['image_index'], combo['color_index'])
             if not current or current.get('status') == 'completed':
                 continue
+
+            # 连续失败熔断：检查 ComfyUI 是否仍然可达
+            if consecutive_failures >= max_consecutive_failures:
+                if not self.client.check_health():
+                    self.store.update_combo(
+                        job_id,
+                        current['image_index'],
+                        current['color_index'],
+                        status='failed',
+                        error='ComfyUI 连续失败且不可达，终止任务',
+                        finished_at=time.time(),
+                        actual_engine='comfyui',
+                    )
+                    self._mark_unfinished_cancelled(job_id)
+                    self.store.update(job_id, status='failed', message=f'ComfyUI 连续失败 {consecutive_failures} 次后不可达，任务终止')
+                    self._finish_job(job_id, cancel_event)
+                    return
+                consecutive_failures = 0  # ComfyUI 恢复了，重置计数
+
             try:
                 self._run_comfyui_combo(
                     job_id,
@@ -226,19 +255,21 @@ class TaskRunner:
                     latest.guidance,
                     latest.steps,
                     latest.steps_8,
-                    False,
-                    False,
+                    latest.enable_lora,
+                    latest.enable_8_step_lora,
                     latest.target_width,
                     latest.target_height,
                     cancel_event,
                     actual_engine='comfyui',
                 )
+                consecutive_failures = 0
                 self.store.update(job_id, message=f'完成 {self._completed_message(job_id)}')
             except CancelledError:
                 self._mark_unfinished_cancelled(job_id)
                 self._finish_job(job_id, cancel_event)
                 return
             except Exception as exc:
+                consecutive_failures += 1
                 self.store.update_combo(
                     job_id,
                     current['image_index'],
@@ -266,14 +297,25 @@ class TaskRunner:
             for combo in pending:
                 if cancel_event.is_set():
                     break
+                # 每次提交前重新读取最新 job 状态，避免使用过期快照
+                latest = self.store.get(job_id)
+                if not latest:
+                    return
+                if combo['image_index'] >= len(image_paths):
+                    self.store.update_combo(
+                        job_id, combo['image_index'], combo['color_index'],
+                        status='failed', error=f'image_index {combo["image_index"]} 超出范围',
+                        finished_at=time.time(),
+                    )
+                    continue
                 future = self._api_executor.submit(
                     self._run_api_combo,
                     job_id,
                     combo,
                     image_paths[combo['image_index']],
-                    job.garment_name or 'garment',
-                    job.prompt_template or None,
-                    job.api_model or DEFAULT_API_MODEL,
+                    latest.garment_name or 'garment',
+                    latest.prompt_template or None,
+                    latest.api_model or DEFAULT_API_MODEL,
                     output_root,
                     cancel_event,
                 )
@@ -454,9 +496,10 @@ class TaskRunner:
             )
             prompt_id = self.client.queue_prompt(workflow)
             try:
-                history_entry = self.client.wait_for_completion(prompt_id, wait_seconds=2.0, timeout=1200.0, cancel_event=cancel_event)
+                history_entry = self.client.wait_for_completion(prompt_id, wait_seconds=2.0, timeout=600.0, cancel_event=cancel_event)
             except CancelledError:
                 self.client.interrupt()
+                self.client.queue_delete(prompt_id)
                 raise
 
             output_files: List[str] = []
@@ -564,10 +607,15 @@ class TaskRunner:
         return None
 
     def _finish_job(self, job_id: str, cancel_event: threading.Event) -> None:
+        # 首先检查取消事件，覆盖循环结束到此处的时间窗口
+        if cancel_event.is_set():
+            self._mark_unfinished_cancelled(job_id)
+            self.store.update(job_id, status='cancelled', message='已取消')
+            return
         job = self.store.get(job_id)
         if not job:
             return
-        if cancel_event.is_set() or job.cancelled_count:
+        if job.cancelled_count:
             self.store.update(job_id, status='cancelled', message='已取消')
             return
         if job.failed_count and job.completed_count:

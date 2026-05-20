@@ -10,6 +10,7 @@ build/
 storage/uploads/
 storage/outputs/
 storage/temp/
+storage/jobs/
 
 # 已改色输出（大量图片，不应入库）
 已改色/
@@ -32,3 +33,6 @@ run_server.bat
 .venv/
 .conda/
 .env
+
+# API 密钥（禁止提交）
+api.txt

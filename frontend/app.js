@@ -393,7 +393,22 @@ document.getElementById('serverSelect').addEventListener('change', async event =
 loadDefaults();
 refreshServerStatus();
 refreshJobs();
-setInterval(() => {
+
+// 页面可见时 3 秒轮询，不可见时暂停
+let pollTimer = setInterval(() => {
   refreshJobs();
   refreshServerStatus();
 }, 3000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  } else {
+    refreshJobs();
+    refreshServerStatus();
+    pollTimer = setInterval(() => {
+      refreshJobs();
+      refreshServerStatus();
+    }, 3000);
+  }
+});

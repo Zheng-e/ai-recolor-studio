@@ -56,20 +56,20 @@
   },
   "68:90": {
     "inputs": {
-      "value": -525357006558715
+      "value": 8
     },
     "class_type": "PrimitiveInt",
     "_meta": {
-      "title": "Steps"
+      "title": "Steps (LoRA 8步)"
     }
   },
   "68:91": {
     "inputs": {
-      "value": 785678538163720
+      "value": 20
     },
     "class_type": "PrimitiveInt",
     "_meta": {
-      "title": "Steps"
+      "title": "Steps (正常)"
     }
   },
   "68:38": {

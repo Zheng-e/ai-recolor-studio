@@ -296,7 +296,21 @@ document.getElementById('jobsList').addEventListener('click', event => {
 loadBasics();
 refreshServerStatus();
 refreshJobs();
-setInterval(() => {
+
+let pollTimer = setInterval(() => {
   refreshServerStatus();
   refreshJobs();
 }, 3000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  } else {
+    refreshServerStatus();
+    refreshJobs();
+    pollTimer = setInterval(() => {
+      refreshServerStatus();
+      refreshJobs();
+    }, 3000);
+  }
+});

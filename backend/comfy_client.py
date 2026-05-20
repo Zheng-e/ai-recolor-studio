@@ -18,6 +18,13 @@ class ComfyClient:
     def __init__(self, comfy_url: str):
         self.comfy_url = comfy_url.rstrip('/')
 
+    def check_health(self) -> bool:
+        try:
+            resp = requests.get(f'{self.comfy_url}/system_stats', timeout=5)
+            return resp.status_code == 200
+        except requests.RequestException:
+            return False
+
     def upload_image(self, image_path: Path) -> str:
         with image_path.open('rb') as f:
             files = {'image': (image_path.name, f, 'application/octet-stream')}

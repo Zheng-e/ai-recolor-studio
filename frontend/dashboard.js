@@ -91,7 +91,7 @@ function formatTime(ts) {
 }
 
 function escapeHtml(text) {
-  return String(text || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  return String(text || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
 const STATUS_COLORS = {
@@ -246,7 +246,21 @@ document.getElementById('tableFilter').addEventListener('change', () => renderTa
 
 refresh();
 refreshServerStatus();
-setInterval(() => {
+
+let pollTimer = setInterval(() => {
   refresh();
   refreshServerStatus();
 }, 3000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  } else {
+    refresh();
+    refreshServerStatus();
+    pollTimer = setInterval(() => {
+      refresh();
+      refreshServerStatus();
+    }, 3000);
+  }
+});

@@ -87,11 +87,14 @@ class ApiClient:
                     url, data=data, files=files,
                     headers={'Authorization': key},
                     timeout=_API_TIMEOUT,
+                    proxies={'http': None, 'https': None},
                 )
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get('Retry-After', '60'))
                     self._mark_limited(model, key, retry_after)
-                    logger.warning(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}')
+                    logger.warning(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
+                    # 等待 Retry-After 秒后再重试，让 key 有时间恢复
+                    time.sleep(min(retry_after, 30))
                     continue
                 if resp.status_code in (502, 503, 504):
                     logger.warning(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
@@ -153,11 +156,13 @@ class ApiClient:
                         'Content-Type': 'application/json',
                     },
                     timeout=_API_TIMEOUT,
+                    proxies={'http': None, 'https': None},
                 )
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get('Retry-After', '60'))
                     self._mark_limited(model, key, retry_after)
-                    logger.warning(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}')
+                    logger.warning(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
+                    time.sleep(min(retry_after, 30))
                     continue
                 if resp.status_code in (502, 503, 504):
                     logger.warning(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')

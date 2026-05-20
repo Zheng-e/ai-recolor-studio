@@ -7,7 +7,17 @@ from backend.main import STORE, app
 @pytest.fixture
 def client():
     STORE._jobs.clear()
-    return TestClient(app)
+    # 记录测试前已有的文件，测试后只清理新增的
+    from backend.persistence import JOBS_DIR
+    existing = set()
+    if JOBS_DIR.exists():
+        existing = {f.name for f in JOBS_DIR.glob('*.json')}
+    yield TestClient(app)
+    STORE._jobs.clear()
+    if JOBS_DIR.exists():
+        for f in JOBS_DIR.glob('*.json'):
+            if f.name not in existing:
+                f.unlink(missing_ok=True)
 
 
 PNG_DATA = (

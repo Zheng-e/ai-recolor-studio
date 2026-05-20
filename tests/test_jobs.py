@@ -4,7 +4,17 @@ from backend.jobs import JobStore, JobRecord
 
 @pytest.fixture
 def store():
-    return JobStore()
+    from backend.persistence import JOBS_DIR
+    existing = set()
+    if JOBS_DIR.exists():
+        existing = {f.name for f in JOBS_DIR.glob('*.json')}
+    s = JobStore()
+    yield s
+    # 只清理测试期间新增的文件
+    if JOBS_DIR.exists():
+        for f in JOBS_DIR.glob('*.json'):
+            if f.name not in existing:
+                f.unlink(missing_ok=True)
 
 
 class TestJobStore:
@@ -64,9 +74,3 @@ class TestJobStore:
         for t in threads:
             t.join()
         assert len(store.list()) == 400
-
-
-@pytest.fixture
-def store():
-    from backend.jobs import JobStore
-    return JobStore()
