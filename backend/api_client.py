@@ -30,13 +30,18 @@ class ApiClient:
 
     def generate(self, image_bytes: bytes, prompt: str, model: str, *,
                  cancel_event: Optional[threading.Event] = None,
+                 moderation: Optional[str] = None,
                  **kwargs) -> List[bytes]:
         if cancel_event and cancel_event.is_set():
             from .comfy_client import CancelledError
             raise CancelledError()
 
         if model in _OPENAI_EDIT_MODELS:
-            return self._call_openai_edit(image_bytes, prompt, model, cancel_event=cancel_event, **kwargs)
+            # 默认使用 low 审核级别，降低服装类商品图触发 sexual 风控的概率
+            return self._call_openai_edit(image_bytes, prompt, model,
+                                          cancel_event=cancel_event,
+                                          moderation=moderation or 'low',
+                                          **kwargs)
         elif model in _GEMINI_NATIVE_MODELS:
             return self._call_gemini_native(image_bytes, prompt, model, cancel_event=cancel_event, **kwargs)
         else:
@@ -57,7 +62,8 @@ class ApiClient:
                           cancel_event: Optional[threading.Event] = None,
                           size: Optional[str] = None,
                           quality: Optional[str] = None,
-                          input_fidelity: Optional[str] = None) -> List[bytes]:
+                          input_fidelity: Optional[str] = None,
+                          moderation: Optional[str] = None) -> List[bytes]:
         url = f'{self._base_url}/v1/images/edits'
         max_retries = 3
 
@@ -77,6 +83,8 @@ class ApiClient:
                 data['quality'] = quality
             if input_fidelity:
                 data['input_fidelity'] = input_fidelity
+            if moderation:
+                data['moderation'] = moderation
 
             files = {
                 'image': ('image.png', image_bytes, 'image/png'),

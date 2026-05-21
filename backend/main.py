@@ -124,6 +124,7 @@ def create_job(
     target_height: int = Form(DEFAULT_TARGET_HEIGHT),
     engine: str = Form('comfyui'),
     api_model: str = Form(''),
+    moderation: str = Form(''),
 ) -> dict:
     incoming_images = list(images or [])
     if image is not None and image.filename not in {img.filename for img in incoming_images}:
@@ -166,6 +167,7 @@ def create_job(
             target_height=target_height,
             engine=engine,
             api_model=api_model,
+            moderation=moderation,
         )
     except (ColorParseError, ValueError) as exc:
         shutil.rmtree(job_image_dir, ignore_errors=True)

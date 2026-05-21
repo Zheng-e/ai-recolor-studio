@@ -42,6 +42,7 @@ class JobRecord:
     # engine fields
     engine: str = 'comfyui'
     api_model: str = ''
+    moderation: str = ''
     combos: List[Dict] = field(default_factory=list)
     total_combos: int = 0
     completed_count: int = 0

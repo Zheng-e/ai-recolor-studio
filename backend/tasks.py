@@ -95,6 +95,7 @@ class TaskRunner:
         target_height: int = 2086,
         engine: str = 'comfyui',
         api_model: str = '',
+        moderation: str = '',
     ) -> str:
         image_paths = image_paths or []
         if not image_paths:
@@ -128,6 +129,7 @@ class TaskRunner:
             target_height=target_height,
             engine=engine,
             api_model=model,
+            moderation=moderation,
             combos=combos,
         )
 
@@ -318,6 +320,7 @@ class TaskRunner:
                     latest.api_model or DEFAULT_API_MODEL,
                     output_root,
                     cancel_event,
+                    latest.moderation or '',
                 )
                 futures[future] = combo
 
@@ -363,6 +366,7 @@ class TaskRunner:
         api_model: str,
         output_root: Path,
         cancel_event: threading.Event,
+        moderation: str = '',
     ) -> None:
         if cancel_event.is_set():
             raise CancelledError()
@@ -381,7 +385,11 @@ class TaskRunner:
 
         prompt = build_prompt(garment_name, combo['hex'], hex_to_rgb(combo['hex']), template=prompt_template)
         try:
-            result_images = self.api_client.generate(image_path.read_bytes(), prompt, api_model, cancel_event=cancel_event)
+            result_images = self.api_client.generate(
+                image_path.read_bytes(), prompt, api_model,
+                cancel_event=cancel_event,
+                moderation=moderation if moderation else None,
+            )
         except Exception as exc:
             if self._is_safety_error(exc):
                 self.store.update_combo(
