@@ -54,7 +54,7 @@ def _dedup_download_log(job_id: str, ip: str, product_id: str) -> None:
     if now - _recent_download_logs.get(key, 0) < 2:
         return
     _recent_download_logs[key] = now
-    print(f'[下载结果] {ip}, 任务={job_id[:8]}, 商品={product_id}')
+    print(f'[{datetime.now():%m-%d %H:%M:%S}] [下载结果] {ip}, 任务={job_id[:8]}, 商品={product_id}')
     # 清理过期条目
     if len(_recent_download_logs) > 100:
         cutoff = now - 10
@@ -195,7 +195,7 @@ def create_job(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     colors_count = len(parse_colors_text(final_colors_text))
     ip = request.client.host if request.client else 'unknown'
-    print(f'[提交任务] {ip}, 商品={product_id or job_id}, 图片={len(saved_images)}, 颜色={colors_count}, 引擎={engine}{f", 模型={api_model}" if api_model else ""}')
+    print(f'[{datetime.now():%m-%d %H:%M:%S}] [提交任务] {ip}, 商品={product_id or job_id}, 图片={len(saved_images)}, 颜色={colors_count}, 引擎={engine}{f", 模型={api_model}" if api_model else ""}')
     return {'job_id': job_id}
 
 
@@ -261,7 +261,7 @@ def retry_combo(job_id: str, body: dict, request: Request) -> dict:
     if not ok:
         raise HTTPException(status_code=409, detail='无法重试该组合')
     ip = request.client.host if request.client else 'unknown'
-    print(f'[重试组合] {ip}, 任务={job_id[:8]}, 图片={image_index}, 颜色={color_index}')
+    print(f'[{datetime.now():%m-%d %H:%M:%S}] [重试组合] {ip}, 任务={job_id[:8]}, 图片={image_index}, 颜色={color_index}')
     return {'job_id': job_id, 'image_index': image_index, 'color_index': color_index, 'status': 'queued'}
 
 
@@ -276,7 +276,7 @@ def delete_job(job_id: str, request: Request) -> dict:
         shutil.rmtree(job.output_dir, ignore_errors=True)
     STORE.delete(job_id)
     ip = request.client.host if request.client else 'unknown'
-    print(f'[删除任务] {ip}, 任务={job_id[:8]}, 商品={job.product_id or "?"}')
+    print(f'[{datetime.now():%m-%d %H:%M:%S}] [删除任务] {ip}, 任务={job_id[:8]}, 商品={job.product_id or "?"}')
     return {'job_id': job_id, 'deleted': True}
 
 

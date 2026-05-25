@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import logging
 import queue
+from datetime import datetime
 import re
 import threading
 import time
@@ -741,7 +742,7 @@ class TaskRunner:
         minutes = int(elapsed // 60)
         seconds = int(elapsed % 60)
         time_str = f'{minutes}分{seconds}秒' if minutes else f'{seconds}秒'
-        print(f'[任务完成] {job.job_id[:8]} ({job.product_id or "?"}), 状态={job.status}, '
+        print(f'[{datetime.now():%m-%d %H:%M:%S}] [任务完成] {job.job_id[:8]} ({job.product_id or "?"}), 状态={job.status}, '
               f'耗时={time_str}, 完成={job.completed_count}/{job.total_combos}, 失败={job.failed_count}')
 
     def _mark_unfinished_cancelled(self, job_id: str) -> None:
