@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import re
 import time
@@ -104,7 +105,7 @@ class ApiClient:
                     # 等待 Retry-After 秒后再重试，让 key 有时间恢复
                     time.sleep(min(retry_after, 30))
                     continue
-                if resp.status_code in (502, 503, 504):
+                if resp.status_code in (500, 502, 503, 504):
                     logger.warning(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
@@ -122,6 +123,12 @@ class ApiClient:
                     raise RuntimeError(f'API returned no images: {result}')
                 return images
 
+            except json.JSONDecodeError as e:
+                if attempt < max_retries - 1:
+                    logger.warning(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
+                    time.sleep(2)
+                    continue
+                raise
             except requests.exceptions.RequestException as e:
                 if attempt < max_retries - 1:
                     logger.warning(f'Request error on {model}: {e}, retrying')
@@ -172,7 +179,7 @@ class ApiClient:
                     logger.warning(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
                     time.sleep(min(retry_after, 30))
                     continue
-                if resp.status_code in (502, 503, 504):
+                if resp.status_code in (500, 502, 503, 504):
                     logger.warning(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
@@ -192,6 +199,12 @@ class ApiClient:
                     raise RuntimeError(f'API returned no images: {result}')
                 return images
 
+            except json.JSONDecodeError as e:
+                if attempt < max_retries - 1:
+                    logger.warning(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
+                    time.sleep(2)
+                    continue
+                raise
             except requests.exceptions.RequestException as e:
                 if attempt < max_retries - 1:
                     logger.warning(f'Request error on {model}: {e}, retrying')

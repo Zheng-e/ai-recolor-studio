@@ -225,6 +225,21 @@ def retry_job(job_id: str) -> dict:
     return {'job_id': job_id, 'status': 'queued'}
 
 
+@app.post('/api/jobs/{job_id}/combos/retry')
+def retry_combo(job_id: str, body: dict) -> dict:
+    job = STORE.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail='任务不存在')
+    image_index = body.get('image_index')
+    color_index = body.get('color_index')
+    if image_index is None or color_index is None:
+        raise HTTPException(status_code=400, detail='缺少 image_index 或 color_index')
+    ok = RUNNER.retry_combo(job_id, image_index, color_index)
+    if not ok:
+        raise HTTPException(status_code=409, detail='无法重试该组合')
+    return {'job_id': job_id, 'image_index': image_index, 'color_index': color_index, 'status': 'queued'}
+
+
 @app.delete('/api/jobs/{job_id}')
 def delete_job(job_id: str) -> dict:
     job = STORE.get(job_id)

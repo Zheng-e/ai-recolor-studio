@@ -68,6 +68,7 @@ class TaskRunner:
         self._local_queue: queue.Queue = queue.Queue()
         self._api_job_executor = ThreadPoolExecutor(max_workers=DEFAULT_API_ACTIVE_JOBS, thread_name_prefix='api-job')
         self._api_executor = ThreadPoolExecutor(max_workers=DEFAULT_API_CONCURRENCY, thread_name_prefix='api-call')
+        self._fallback_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='fallback')
         self._zip_semaphore = threading.Semaphore(1)
         self._cancel_events: Dict[str, threading.Event] = {}
         self._cancel_lock = threading.Lock()
@@ -79,6 +80,7 @@ class TaskRunner:
     def shutdown(self, wait: bool = True) -> None:
         self._api_executor.shutdown(wait=wait, cancel_futures=True)
         self._api_job_executor.shutdown(wait=wait, cancel_futures=True)
+        self._fallback_executor.shutdown(wait=wait, cancel_futures=True)
 
     def submit(
         self,
@@ -182,6 +184,67 @@ class TaskRunner:
         else:
             self._local_queue.put((job_id, cancel_event))
         return True
+
+    def retry_combo(self, job_id: str, image_index: int, color_index: int) -> bool:
+        job = self.store.get(job_id)
+        if not job:
+            return False
+
+        combo = self.store._find_combo(job, image_index, color_index)
+        if not combo:
+            return False
+
+        status = combo.get('status', '')
+        if status in ('running', 'queued'):
+            return False
+
+        engine = combo.get('actual_engine') or job.engine or 'comfyui'
+        if engine == 'comfyui_fallback':
+            engine = 'comfyui'
+
+        self.store.update_combo(
+            job_id, image_index, color_index,
+            status='queued', error=None, output_files=[],
+            started_at=None, finished_at=None,
+            actual_engine=None, fallback_reason=None,
+        )
+
+        image_paths = [Path(p) for p in job.image_paths]
+        if image_index >= len(image_paths):
+            self.store.update_combo(job_id, image_index, color_index, status='failed', error='图片不存在')
+            return False
+
+        output_root = Path(job.output_dir or self.default_output_dir / job_id)
+        output_root.mkdir(parents=True, exist_ok=True)
+        cancel_event = self._get_or_create_cancel_event(job_id)
+
+        if engine == 'api':
+            self._api_executor.submit(
+                self._run_api_combo,
+                job_id, combo, image_paths[image_index],
+                job.garment_name or 'garment', job.prompt_template or None,
+                job.api_model or DEFAULT_API_MODEL, output_root, cancel_event,
+                job.moderation or '',
+            )
+        else:
+            self._fallback_executor.submit(
+                self._run_comfyui_combo,
+                job_id, combo, image_paths[image_index],
+                job.garment_name or 'garment', job.prompt_template or None,
+                output_root, job.guidance, job.steps, job.steps_8,
+                False, False, job.target_width, job.target_height,
+                cancel_event,
+                actual_engine='comfyui',
+            )
+        return True
+
+    def _get_or_create_cancel_event(self, job_id: str) -> threading.Event:
+        with self._cancel_lock:
+            event = self._cancel_events.get(job_id)
+            if event is None:
+                event = threading.Event()
+                self._cancel_events[job_id] = event
+            return event
 
     def key_status(self) -> Dict[str, int]:
         return {model: pool.available_count() for model, pool in self.key_pools.items()}
@@ -385,46 +448,36 @@ class TaskRunner:
         )
 
         prompt = build_prompt(garment_name, combo['hex'], hex_to_rgb(combo['hex']), template=prompt_template)
-        try:
-            result_images = self.api_client.generate(
-                image_path.read_bytes(), prompt, api_model,
-                cancel_event=cancel_event,
-                moderation=moderation if moderation else None,
-            )
-        except Exception as exc:
-            if self._is_safety_error(exc):
-                self.store.update_combo(
-                    job_id,
-                    image_index,
-                    color_index,
-                    status='running',
-                    error=None,
-                    actual_engine='comfyui_fallback',
-                    fallback_reason=str(exc),
+        image_bytes = image_path.read_bytes()
+
+        max_attempts = 2
+        last_exc = None
+        result_images = None
+        for attempt in range(max_attempts):
+            try:
+                result_images = self.api_client.generate(
+                    image_bytes, prompt, api_model,
+                    cancel_event=cancel_event,
+                    moderation=moderation if moderation else None,
                 )
-                job = self.store.get(job_id)
-                if not job:
-                    return
-                self._run_comfyui_combo(
-                    job_id,
-                    combo,
-                    image_path,
-                    garment_name,
-                    prompt_template,
-                    output_root,
-                    job.guidance,
-                    job.steps,
-                    job.steps_8,
-                    False,
-                    False,
-                    job.target_width,
-                    job.target_height,
-                    cancel_event,
-                    actual_engine='comfyui_fallback',
-                    fallback_reason=str(exc),
+                break
+            except Exception as exc:
+                last_exc = exc
+                if self._is_safety_error(exc):
+                    break
+                if attempt < max_attempts - 1:
+                    logger.warning(f'API combo failed ({image_path.name}), retrying: {exc}')
+                    time.sleep(3)
+                    continue
+
+        if result_images is None:
+            if self._is_safety_error(last_exc):
+                self._submit_fallback(
+                    job_id, combo, image_path, garment_name,
+                    prompt_template, output_root, cancel_event, str(last_exc),
                 )
                 return
-            raise
+            raise last_exc
 
         output_files = []
         for output_index, result_bytes in enumerate(result_images, start=1):
@@ -445,6 +498,49 @@ class TaskRunner:
             output_files=output_files,
             finished_at=time.time(),
             actual_engine='api',
+        )
+
+    def _submit_fallback(
+        self,
+        job_id: str,
+        combo: Dict,
+        image_path: Path,
+        garment_name: str,
+        prompt_template: Optional[str],
+        output_root: Path,
+        cancel_event: threading.Event,
+        reason: str,
+    ) -> None:
+        self.store.update_combo(
+            job_id,
+            combo['image_index'],
+            combo['color_index'],
+            status='running',
+            error=None,
+            actual_engine='comfyui_fallback',
+            fallback_reason=reason,
+        )
+        job = self.store.get(job_id)
+        if not job:
+            return
+        self._fallback_executor.submit(
+            self._run_comfyui_combo,
+            job_id,
+            combo,
+            image_path,
+            garment_name,
+            prompt_template,
+            output_root,
+            job.guidance,
+            job.steps,
+            job.steps_8,
+            False,
+            False,
+            job.target_width,
+            job.target_height,
+            cancel_event,
+            actual_engine='comfyui_fallback',
+            fallback_reason=reason,
         )
 
     def _run_comfyui_combo(

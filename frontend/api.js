@@ -95,6 +95,10 @@ function renderCombo(job, combo) {
     `;
   }).join('');
   const fallback = combo.actual_engine === 'comfyui_fallback' ? '<span class="server-tag">本地兜底</span>' : '';
+  const canRetry = ['completed', 'failed', 'cancelled'].includes(combo.status);
+  const retryBtn = canRetry
+    ? `<button class="combo-retry-btn" onclick="retryCombo('${escapeHtml(job.job_id)}', '${escapeHtml(job._serverUrl || '')}', ${combo.image_index}, ${combo.color_index}, this)" title="重试此组合">重试</button>`
+    : '';
   return `
     <div class="combo">
       <div class="combo-top">
@@ -104,6 +108,7 @@ function renderCombo(job, combo) {
           ${fallback}
         </div>
         <span class="badge badge-${escapeHtml(combo.status)}">${escapeHtml(combo.status)}</span>
+        ${retryBtn}
       </div>
       <div class="meta">${escapeHtml(combo.hex)}${combo.error ? ` · ${escapeHtml(combo.error)}` : ''}</div>
       ${files ? `<div class="result-grid">${files}</div>` : ''}
@@ -231,6 +236,23 @@ async function submitJob() {
   } finally {
     btn.disabled = false;
     btn.textContent = '开始 API 并行改色';
+  }
+}
+
+async function retryCombo(jobId, serverUrl, imageIndex, colorIndex, btn) {
+  btn.disabled = true;
+  try {
+    const baseUrl = serverUrl || currentServerUrl || '';
+    const resp = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(jobId)}/combos/retry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image_index: imageIndex, color_index: colorIndex }),
+    });
+    if (!resp.ok) throw new Error(await errorText(resp));
+    await refreshJobs();
+  } catch (err) {
+    alert(err.message || '重试失败');
+    btn.disabled = false;
   }
 }
 
