@@ -296,7 +296,7 @@ def get_output_file(job_id: str, filename: str, thumb: int = Query(0)):
     if thumb:
         webp_bytes = get_thumbnail(target, max_size=512)
         mtime = target.stat().st_mtime
-        etag = f'"{job_id}-{filename}-{mtime}"'
+        etag = f'"{job_id}-{mtime}-{len(webp_bytes)}"'
         return Response(
             content=webp_bytes,
             media_type='image/webp',
