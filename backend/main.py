@@ -44,6 +44,24 @@ app.add_middleware(
 STORE = JobStore()
 RUNNER = TaskRunner(STORE)
 
+# 去重：记录最近的下载日志，避免浏览器多次请求导致重复打印
+_recent_download_logs: dict[str, float] = {}
+
+
+def _dedup_download_log(job_id: str, ip: str, product_id: str) -> None:
+    now = time.time()
+    key = f'{job_id}:{ip}'
+    if now - _recent_download_logs.get(key, 0) < 2:
+        return
+    _recent_download_logs[key] = now
+    print(f'[下载结果] {ip}, 任务={job_id[:8]}, 商品={product_id}')
+    # 清理过期条目
+    if len(_recent_download_logs) > 100:
+        cutoff = now - 10
+        for k, v in list(_recent_download_logs.items()):
+            if v < cutoff:
+                del _recent_download_logs[k]
+
 
 @app.on_event('startup')
 def on_startup():
@@ -288,7 +306,7 @@ def download_job(job_id: str, request: Request):
     job = STORE.get(job_id)
     zip_path = RUNNER.zip_job_output(job_id)
     ip = request.client.host if request.client else 'unknown'
-    print(f'[下载结果] {ip}, 任务={job_id[:8]}, 商品={job.product_id if job else "?"}')
+    _dedup_download_log(job_id, ip, job.product_id if job else '?')
     return FileResponse(path=str(zip_path), filename=zip_path.name, media_type='application/zip')
 
 
