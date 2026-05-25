@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import time
@@ -8,7 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -31,6 +32,8 @@ from .jobs import JobStore
 from .tasks import TaskRunner
 from .thumbnails import get_thumbnail
 from .workflow import DEFAULT_PROMPT_TEMPLATES, sanitize_prompt_template
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title='Flux2 Recolor Studio', version='0.4.0')
 app.add_middleware(
@@ -108,6 +111,8 @@ def parse_colors(colors_txt: UploadFile = File(...)) -> dict:
 
 @app.post('/api/jobs')
 def create_job(
+    request: Request,
+
     garment_name: str = Form(''),
     product_id: str = Form(''),
     colors_text: str = Form(''),
@@ -173,6 +178,11 @@ def create_job(
     except (ColorParseError, ValueError) as exc:
         shutil.rmtree(job_image_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    colors_count = len(parse_colors_text(final_colors_text))
+    ip = request.client.host if request.client else 'unknown'
+    logger.info('提交任务: %s, 商品=%s, 图片=%d, 颜色=%d, 引擎=%s%s',
+                ip, product_id or job_id, len(saved_images), colors_count, engine,
+                f', 模型={api_model}' if api_model else '')
     return {'job_id': job_id}
 
 
@@ -226,7 +236,7 @@ def retry_job(job_id: str) -> dict:
 
 
 @app.post('/api/jobs/{job_id}/combos/retry')
-def retry_combo(job_id: str, body: dict) -> dict:
+def retry_combo(job_id: str, body: dict, request: Request) -> dict:
     job = STORE.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail='任务不存在')
@@ -237,11 +247,13 @@ def retry_combo(job_id: str, body: dict) -> dict:
     ok = RUNNER.retry_combo(job_id, image_index, color_index)
     if not ok:
         raise HTTPException(status_code=409, detail='无法重试该组合')
+    ip = request.client.host if request.client else 'unknown'
+    logger.info('重试组合: %s, 任务=%s, 图片=%d, 颜色=%d', ip, job_id[:8], image_index, color_index)
     return {'job_id': job_id, 'image_index': image_index, 'color_index': color_index, 'status': 'queued'}
 
 
 @app.delete('/api/jobs/{job_id}')
-def delete_job(job_id: str) -> dict:
+def delete_job(job_id: str, request: Request) -> dict:
     job = STORE.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail='任务不存在')
@@ -250,6 +262,8 @@ def delete_job(job_id: str) -> dict:
     if job.output_dir:
         shutil.rmtree(job.output_dir, ignore_errors=True)
     STORE.delete(job_id)
+    ip = request.client.host if request.client else 'unknown'
+    logger.info('删除任务: %s, 任务=%s, 商品=%s', ip, job_id[:8], job.product_id or '?')
     return {'job_id': job_id, 'deleted': True}
 
 
@@ -275,8 +289,11 @@ def batch_delete_jobs(body: dict) -> dict:
 
 
 @app.get('/api/jobs/{job_id}/download')
-def download_job(job_id: str):
+def download_job(job_id: str, request: Request):
+    job = STORE.get(job_id)
     zip_path = RUNNER.zip_job_output(job_id)
+    ip = request.client.host if request.client else 'unknown'
+    logger.info('下载结果: %s, 任务=%s, 商品=%s', ip, job_id[:8], job.product_id if job else '?')
     return FileResponse(path=str(zip_path), filename=zip_path.name, media_type='application/zip')
 
 

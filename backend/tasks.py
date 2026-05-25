@@ -466,7 +466,7 @@ class TaskRunner:
                 if self._is_safety_error(exc):
                     break
                 if attempt < max_attempts - 1:
-                    logger.warning(f'API combo failed ({image_path.name}), retrying: {exc}')
+                    logger.debug(f'API combo failed ({image_path.name}), retrying: {exc}')
                     time.sleep(3)
                     continue
 
@@ -722,14 +722,28 @@ class TaskRunner:
             return
         if job.cancelled_count:
             self.store.update(job_id, status='cancelled', message='已取消')
+            self._log_job_finished(job)
             return
         if job.failed_count and job.completed_count:
             self.store.update(job_id, status='completed_with_errors', message='部分完成，存在失败组合')
+            self._log_job_finished(job)
             return
         if job.failed_count:
             self.store.update(job_id, status='failed', message='任务失败', error='所有组合均失败或存在未完成失败')
+            self._log_job_finished(job)
             return
         self.store.update(job_id, status='completed', progress=100, message='全部完成')
+        self._log_job_finished(job)
+
+    @staticmethod
+    def _log_job_finished(job) -> None:
+        elapsed = job.updated_at - job.created_at if job.updated_at > job.created_at else 0
+        minutes = int(elapsed // 60)
+        seconds = int(elapsed % 60)
+        time_str = f'{minutes}分{seconds}秒' if minutes else f'{seconds}秒'
+        logger.info('任务完成: %s (%s), 状态=%s, 耗时=%s, 完成=%d/%d, 失败=%d',
+                    job.job_id[:8], job.product_id or '?', job.status,
+                    time_str, job.completed_count, job.total_combos, job.failed_count)
 
     def _mark_unfinished_cancelled(self, job_id: str) -> None:
         job = self.store.get(job_id)

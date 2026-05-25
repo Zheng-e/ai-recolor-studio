@@ -101,12 +101,12 @@ class ApiClient:
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get('Retry-After', '60'))
                     self._mark_limited(model, key, retry_after)
-                    logger.warning(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
+                    logger.debug(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
                     # 等待 Retry-After 秒后再重试，让 key 有时间恢复
                     time.sleep(min(retry_after, 30))
                     continue
                 if resp.status_code in (500, 502, 503, 504):
-                    logger.warning(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
+                    logger.debug(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 if resp.status_code >= 400:
@@ -125,13 +125,13 @@ class ApiClient:
 
             except json.JSONDecodeError as e:
                 if attempt < max_retries - 1:
-                    logger.warning(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
+                    logger.debug(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 raise
             except requests.exceptions.RequestException as e:
                 if attempt < max_retries - 1:
-                    logger.warning(f'Request error on {model}: {e}, retrying')
+                    logger.debug(f'Request error on {model}: {e}, retrying')
                     time.sleep(1)
                     continue
                 raise
@@ -176,11 +176,11 @@ class ApiClient:
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get('Retry-After', '60'))
                     self._mark_limited(model, key, retry_after)
-                    logger.warning(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
+                    logger.debug(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
                     time.sleep(min(retry_after, 30))
                     continue
                 if resp.status_code in (500, 502, 503, 504):
-                    logger.warning(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
+                    logger.debug(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 if resp.status_code >= 400:
@@ -201,13 +201,13 @@ class ApiClient:
 
             except json.JSONDecodeError as e:
                 if attempt < max_retries - 1:
-                    logger.warning(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
+                    logger.debug(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 raise
             except requests.exceptions.RequestException as e:
                 if attempt < max_retries - 1:
-                    logger.warning(f'Request error on {model}: {e}, retrying')
+                    logger.debug(f'Request error on {model}: {e}, retrying')
                     time.sleep(1)
                     continue
                 raise
