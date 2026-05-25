@@ -741,9 +741,8 @@ class TaskRunner:
         minutes = int(elapsed // 60)
         seconds = int(elapsed % 60)
         time_str = f'{minutes}分{seconds}秒' if minutes else f'{seconds}秒'
-        logger.info('任务完成: %s (%s), 状态=%s, 耗时=%s, 完成=%d/%d, 失败=%d',
-                    job.job_id[:8], job.product_id or '?', job.status,
-                    time_str, job.completed_count, job.total_combos, job.failed_count)
+        print(f'[任务完成] {job.job_id[:8]} ({job.product_id or "?"}), 状态={job.status}, '
+              f'耗时={time_str}, 完成={job.completed_count}/{job.total_combos}, 失败={job.failed_count}')
 
     def _mark_unfinished_cancelled(self, job_id: str) -> None:
         job = self.store.get(job_id)

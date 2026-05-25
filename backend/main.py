@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import re
 import shutil
 import time
@@ -32,8 +31,6 @@ from .jobs import JobStore
 from .tasks import TaskRunner
 from .thumbnails import get_thumbnail
 from .workflow import DEFAULT_PROMPT_TEMPLATES, sanitize_prompt_template
-
-logger = logging.getLogger(__name__)
 
 app = FastAPI(title='Flux2 Recolor Studio', version='0.4.0')
 app.add_middleware(
@@ -180,9 +177,7 @@ def create_job(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     colors_count = len(parse_colors_text(final_colors_text))
     ip = request.client.host if request.client else 'unknown'
-    logger.info('提交任务: %s, 商品=%s, 图片=%d, 颜色=%d, 引擎=%s%s',
-                ip, product_id or job_id, len(saved_images), colors_count, engine,
-                f', 模型={api_model}' if api_model else '')
+    print(f'[提交任务] {ip}, 商品={product_id or job_id}, 图片={len(saved_images)}, 颜色={colors_count}, 引擎={engine}{f", 模型={api_model}" if api_model else ""}')
     return {'job_id': job_id}
 
 
@@ -248,7 +243,7 @@ def retry_combo(job_id: str, body: dict, request: Request) -> dict:
     if not ok:
         raise HTTPException(status_code=409, detail='无法重试该组合')
     ip = request.client.host if request.client else 'unknown'
-    logger.info('重试组合: %s, 任务=%s, 图片=%d, 颜色=%d', ip, job_id[:8], image_index, color_index)
+    print(f'[重试组合] {ip}, 任务={job_id[:8]}, 图片={image_index}, 颜色={color_index}')
     return {'job_id': job_id, 'image_index': image_index, 'color_index': color_index, 'status': 'queued'}
 
 
@@ -263,7 +258,7 @@ def delete_job(job_id: str, request: Request) -> dict:
         shutil.rmtree(job.output_dir, ignore_errors=True)
     STORE.delete(job_id)
     ip = request.client.host if request.client else 'unknown'
-    logger.info('删除任务: %s, 任务=%s, 商品=%s', ip, job_id[:8], job.product_id or '?')
+    print(f'[删除任务] {ip}, 任务={job_id[:8]}, 商品={job.product_id or "?"}')
     return {'job_id': job_id, 'deleted': True}
 
 
@@ -293,7 +288,7 @@ def download_job(job_id: str, request: Request):
     job = STORE.get(job_id)
     zip_path = RUNNER.zip_job_output(job_id)
     ip = request.client.host if request.client else 'unknown'
-    logger.info('下载结果: %s, 任务=%s, 商品=%s', ip, job_id[:8], job.product_id if job else '?')
+    print(f'[下载结果] {ip}, 任务={job_id[:8]}, 商品={job.product_id if job else "?"}')
     return FileResponse(path=str(zip_path), filename=zip_path.name, media_type='application/zip')
 
 
