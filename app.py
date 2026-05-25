@@ -1,10 +1,10 @@
-import logging
+import copy
+import uvicorn
 
 from backend.main import app
 
-logging.getLogger('uvicorn.access').setLevel(logging.WARNING)
+LOG_CONFIG = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+LOG_CONFIG['loggers']['uvicorn.access'] = {'level': 'WARNING', 'handlers': ['access'], 'propagate': False}
 
 if __name__ == '__main__':
-    import uvicorn
-
-    uvicorn.run(app, host='0.0.0.0', port=8000)
+    uvicorn.run(app, host='0.0.0.0', port=8000, log_config=LOG_CONFIG)
