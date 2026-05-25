@@ -405,6 +405,25 @@ async function refreshServerStatus() {
   }
 }
 
+const thumbObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (entry.isIntersecting) {
+      const img = entry.target;
+      if (img.dataset.src) {
+        img.src = img.dataset.src;
+        img.removeAttribute('data-src');
+      }
+      thumbObserver.unobserve(img);
+    }
+  }
+}, { rootMargin: '200px' });
+
+function observeThumbnails() {
+  document.querySelectorAll('img.result-thumb[data-src]').forEach(img => {
+    thumbObserver.observe(img);
+  });
+}
+
 document.getElementById('submitBtn').addEventListener('click', submitJob);
 document.getElementById('refreshBtn').addEventListener('click', refreshJobs);
 document.getElementById('jobsList').addEventListener('toggle', event => {
@@ -440,22 +459,3 @@ document.addEventListener('visibilitychange', () => {
     }, 3000);
   }
 });
-
-const thumbObserver = new IntersectionObserver((entries) => {
-  for (const entry of entries) {
-    if (entry.isIntersecting) {
-      const img = entry.target;
-      if (img.dataset.src) {
-        img.src = img.dataset.src;
-        img.removeAttribute('data-src');
-      }
-      thumbObserver.unobserve(img);
-    }
-  }
-}, { rootMargin: '200px' });
-
-function observeThumbnails() {
-  document.querySelectorAll('img.result-thumb[data-src]').forEach(img => {
-    thumbObserver.observe(img);
-  });
-}
