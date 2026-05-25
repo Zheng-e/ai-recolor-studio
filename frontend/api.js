@@ -63,6 +63,10 @@ function fileHref(job, filename) {
   return `${baseUrl}/api/jobs/${encodeURIComponent(job.job_id)}/files/${encodeURIComponent(filename)}`;
 }
 
+function fileThumbHref(job, filename) {
+  return fileHref(job, filename) + '?thumb=1';
+}
+
 function previewKey(job) {
   return `${job._serverUrl || currentServerUrl || ''}:${job.job_id}`;
 }
@@ -83,9 +87,10 @@ function setPreviewOpenState(details) {
 function renderCombo(job, combo) {
   const files = (combo.output_files || []).map((filename, index) => {
     const href = fileHref(job, filename);
+    const thumbSrc = fileThumbHref(job, filename);
     return `
       <a class="result-thumb-link" href="${escapeHtml(href)}" target="_blank">
-        <img class="result-thumb" src="${escapeHtml(href)}" alt="结果 ${index + 1}" loading="lazy" />
+        <img class="result-thumb" data-src="${escapeHtml(thumbSrc)}" alt="结果 ${index + 1}" />
       </a>
     `;
   }).join('');
@@ -172,6 +177,7 @@ async function refreshJobs() {
   document.getElementById('jobsList').innerHTML = allJobs.length
     ? allJobs.map(renderJob).join('')
     : '<div class="empty">还没有 API 并行任务。</div>';
+  observeThumbnails();
 }
 
 async function loadBasics() {
@@ -314,3 +320,22 @@ document.addEventListener('visibilitychange', () => {
     }, 3000);
   }
 });
+
+const thumbObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (entry.isIntersecting) {
+      const img = entry.target;
+      if (img.dataset.src) {
+        img.src = img.dataset.src;
+        img.removeAttribute('data-src');
+      }
+      thumbObserver.unobserve(img);
+    }
+  }
+}, { rootMargin: '200px' });
+
+function observeThumbnails() {
+  document.querySelectorAll('img.result-thumb[data-src]').forEach(img => {
+    thumbObserver.observe(img);
+  });
+}

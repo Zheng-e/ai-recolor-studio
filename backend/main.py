@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .colors import ColorParseError, decode_text_bytes, parse_colors_bytes, parse_colors_text
@@ -29,6 +29,7 @@ from .config import (
 )
 from .jobs import JobStore
 from .tasks import TaskRunner
+from .thumbnails import get_thumbnail
 from .workflow import DEFAULT_PROMPT_TEMPLATES, sanitize_prompt_template
 
 app = FastAPI(title='Flux2 Recolor Studio', version='0.4.0')
@@ -265,7 +266,7 @@ def download_job(job_id: str):
 
 
 @app.get('/api/jobs/{job_id}/files/{filename}')
-def get_output_file(job_id: str, filename: str):
+def get_output_file(job_id: str, filename: str, thumb: int = Query(0)):
     job = STORE.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail='任务不存在')
@@ -277,6 +278,19 @@ def get_output_file(job_id: str, filename: str):
         raise HTTPException(status_code=403, detail='非法文件路径')
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail='文件不存在')
+    if thumb:
+        webp_bytes = get_thumbnail(target, max_size=512)
+        mtime = target.stat().st_mtime
+        etag = f'"{job_id}-{filename}-{mtime}"'
+        return Response(
+            content=webp_bytes,
+            media_type='image/webp',
+            headers={
+                'Cache-Control': 'public, max-age=86400',
+                'ETag': etag,
+                'Content-Length': str(len(webp_bytes)),
+            },
+        )
     return FileResponse(str(target))
 
 

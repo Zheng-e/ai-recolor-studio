@@ -68,6 +68,7 @@ class TaskRunner:
         self._local_queue: queue.Queue = queue.Queue()
         self._api_job_executor = ThreadPoolExecutor(max_workers=DEFAULT_API_ACTIVE_JOBS, thread_name_prefix='api-job')
         self._api_executor = ThreadPoolExecutor(max_workers=DEFAULT_API_CONCURRENCY, thread_name_prefix='api-call')
+        self._zip_semaphore = threading.Semaphore(1)
         self._cancel_events: Dict[str, threading.Event] = {}
         self._cancel_lock = threading.Lock()
         self._comfy_lock = threading.Lock()
@@ -691,12 +692,31 @@ class TaskRunner:
             raise FileNotFoundError(job_id)
         out_dir = Path(job.output_dir or self.default_output_dir / job_id)
         zip_path = out_dir.with_suffix('.zip')
-        with ZipFile(zip_path, 'w') as archive:
-            if out_dir.exists():
-                for path in out_dir.rglob('*'):
-                    if path.is_file():
-                        archive.write(path, path.relative_to(out_dir))
+
+        if self._is_zip_valid(zip_path, out_dir):
+            return zip_path
+
+        with self._zip_semaphore:
+            if self._is_zip_valid(zip_path, out_dir):
+                return zip_path
+            with ZipFile(zip_path, 'w') as archive:
+                if out_dir.exists():
+                    for path in out_dir.rglob('*'):
+                        if path.is_file():
+                            archive.write(path, path.relative_to(out_dir))
         return zip_path
+
+    @staticmethod
+    def _is_zip_valid(zip_path: Path, out_dir: Path) -> bool:
+        if not zip_path.exists():
+            return False
+        zip_mtime = zip_path.stat().st_mtime
+        if not out_dir.exists():
+            return True
+        for path in out_dir.rglob('*'):
+            if path.is_file() and path.stat().st_mtime > zip_mtime:
+                return False
+        return True
 
 
 def job_id_safe(name: str) -> str:
