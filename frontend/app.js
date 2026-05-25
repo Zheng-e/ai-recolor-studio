@@ -6,6 +6,7 @@ const SERVERS = [
 let currentServerUrl = '';
 let selectedJobIds = new Set();
 const openPreviewKeys = new Set();
+let _lastJobsJson = '';
 
 async function errorText(resp) {
   try {
@@ -307,6 +308,12 @@ async function refreshJobs() {
     }
   }
   allJobs.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  const jobsJson = JSON.stringify(allJobs);
+  if (jobsJson === _lastJobsJson) {
+    updateBatchButtons();
+    return;
+  }
+  _lastJobsJson = jobsJson;
   const list = document.getElementById('jobsList');
   list.innerHTML = '';
   if (!allJobs.length) {

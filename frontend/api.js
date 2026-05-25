@@ -5,6 +5,7 @@ const SERVERS = [
 
 let currentServerUrl = '';
 const openPreviewKeys = new Set();
+let _lastJobsJson = '';
 
 async function errorText(resp) {
   try {
@@ -179,6 +180,9 @@ async function refreshJobs() {
     }
   }
   allJobs.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  const jobsJson = JSON.stringify(allJobs);
+  if (jobsJson === _lastJobsJson) return;
+  _lastJobsJson = jobsJson;
   document.getElementById('jobsList').innerHTML = allJobs.length
     ? allJobs.map(renderJob).join('')
     : '<div class="empty">还没有 API 并行任务。</div>';
