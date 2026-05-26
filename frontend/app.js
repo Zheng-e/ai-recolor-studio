@@ -5,7 +5,6 @@ const SERVERS = [
 
 let currentServerUrl = '';
 let selectedJobIds = new Set();
-const openPreviewKeys = new Set();
 let _lastJobsJson = '';
 
 async function errorText(resp) {
@@ -70,46 +69,11 @@ function normalizeManualColors(text) {
     .join('\n');
 }
 
-function fileHref(job, filename) {
-  const baseUrl = job._serverUrl || currentServerUrl || '';
-  return `${baseUrl}/api/jobs/${encodeURIComponent(job.job_id)}/files/${encodeURIComponent(filename)}`;
-}
-
-function fileThumbHref(job, filename) {
-  return fileHref(job, filename) + '?thumb=1';
-}
-
-function previewKey(job) {
-  return `${job._serverUrl || currentServerUrl || ''}:${job.job_id}`;
-}
-
-function rememberOpenPreviews() {
-  document.querySelectorAll('.results-preview').forEach(details => {
-    setPreviewOpenState(details);
-  });
-}
-
-function setPreviewOpenState(details) {
-  const key = details.dataset.previewKey;
-  if (!key) return;
-  if (details.open) openPreviewKeys.add(key);
-  else openPreviewKeys.delete(key);
-}
-
-function renderCombo(job, combo) {
-  const files = (combo.output_files || []).map((filename, index) => {
-    const href = fileHref(job, filename);
-    const thumbSrc = fileThumbHref(job, filename);
-    return `
-      <a class="result-thumb-link" href="${escapeHtml(href)}" target="_blank">
-        <img class="result-thumb" data-src="${escapeHtml(thumbSrc)}" alt="结果 ${index + 1}" />
-      </a>
-    `;
-  }).join('');
+function renderCombo(combo) {
   const fallback = combo.actual_engine === 'comfyui_fallback' ? '<span class="server-tag">本地兜底</span>' : '';
   const canRetry = ['completed', 'failed', 'cancelled'].includes(combo.status);
   const retryBtn = canRetry
-    ? `<button class="combo-retry-btn" onclick="retryCombo('${escapeHtml(job.job_id)}', '${escapeHtml(job._serverUrl || '')}', ${combo.image_index}, ${combo.color_index}, this)" title="重试此组合">重试</button>`
+    ? `<button class="combo-retry-btn" onclick="retryCombo('${escapeHtml(combo._job_id || '')}', '${escapeHtml(combo._serverUrl || '')}', ${combo.image_index}, ${combo.color_index}, this)" title="重试此组合">重试</button>`
     : '';
   return `
     <div class="combo">
@@ -123,20 +87,22 @@ function renderCombo(job, combo) {
         ${retryBtn}
       </div>
       <div class="meta">${escapeHtml(combo.hex)}${combo.error ? ` · ${escapeHtml(combo.error)}` : ''}</div>
-      ${files ? `<div class="result-grid">${files}</div>` : ''}
     </div>
   `;
 }
 
-function renderPreview(job) {
+function renderComboList(job) {
   const combos = job.combos || [];
   if (!combos.length) return '';
-  const key = previewKey(job);
-  const openAttr = openPreviewKeys.has(key) ? ' open' : '';
+  const items = combos.map(combo => {
+    combo._job_id = job.job_id;
+    combo._serverUrl = job._serverUrl || '';
+    return renderCombo(combo);
+  }).join('');
   return `
-    <details class="results-preview" data-preview-key="${escapeHtml(key)}"${openAttr}>
-      <summary>结果预览（${job.completed_count || 0}/${job.total_combos || combos.length}）</summary>
-      <div class="combo-grid">${combos.map(combo => renderCombo(job, combo)).join('')}</div>
+    <details class="results-preview">
+      <summary>组合状态（${job.completed_count || 0}/${job.total_combos || combos.length}）</summary>
+      <div class="combo-grid">${items}</div>
     </details>
   `;
 }
@@ -170,7 +136,7 @@ function jobCard(job) {
       ${canDelete ? `<button class="delete-btn" onclick="deleteJob('${escapeHtml(job.job_id)}', '${escapeHtml(job._serverUrl || '')}', this)">删除</button>` : ''}
     </div>
     ${job.error ? `<div class="meta error">${escapeHtml(job.error)}</div>` : ''}
-    ${renderPreview(job)}
+    ${renderComboList(job)}
   `;
   return div;
 }
@@ -279,7 +245,6 @@ async function deleteSelected() {
 }
 
 async function refreshJobs() {
-  rememberOpenPreviews();
   let allJobs = [];
   if (!currentServerUrl) {
     const results = await Promise.allSettled(
@@ -322,7 +287,6 @@ async function refreshJobs() {
     allJobs.forEach(job => list.appendChild(jobCard(job)));
   }
   updateBatchButtons();
-  observeThumbnails();
 }
 
 async function loadDefaults() {
@@ -412,32 +376,8 @@ async function refreshServerStatus() {
   }
 }
 
-const thumbObserver = new IntersectionObserver((entries) => {
-  for (const entry of entries) {
-    if (entry.isIntersecting) {
-      const img = entry.target;
-      if (img.dataset.src) {
-        img.src = img.dataset.src;
-        img.removeAttribute('data-src');
-      }
-      thumbObserver.unobserve(img);
-    }
-  }
-}, { rootMargin: '200px' });
-
-function observeThumbnails() {
-  document.querySelectorAll('img.result-thumb[data-src]').forEach(img => {
-    thumbObserver.observe(img);
-  });
-}
-
 document.getElementById('submitBtn').addEventListener('click', submitJob);
 document.getElementById('refreshBtn').addEventListener('click', refreshJobs);
-document.getElementById('jobsList').addEventListener('toggle', event => {
-  if (event.target && event.target.classList && event.target.classList.contains('results-preview')) {
-    setPreviewOpenState(event.target);
-  }
-}, true);
 document.getElementById('serverSelect').addEventListener('change', async event => {
   currentServerUrl = event.target.value;
   await refreshServerStatus();

@@ -229,25 +229,6 @@ button:hover, .link-btn:hover { filter: brightness(1.06); }
   border: 1px solid rgba(255, 255, 255, 0.28);
   flex: 0 0 auto;
 }
-.result-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
-.result-thumb-link {
-  display: block;
-  border-radius: 8px;
-  overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  background: rgba(15, 23, 42, 0.72);
-}
-.result-thumb {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  object-fit: cover;
-}
 .empty {
   padding: 26px;
   border: 1px dashed rgba(148, 163, 184, 0.26);
