@@ -159,7 +159,11 @@ class TaskRunner:
             event = self._cancel_events.get(job_id)
         if event:
             event.set()
-        self.store.update(job_id, cancelled=True, status='cancelling', message='正在取消')
+        # 排队中的任务没有 worker 在运行，直接标记为已取消
+        if job.status == 'queued':
+            self.store.update(job_id, cancelled=True, status='cancelled', message='已取消')
+        else:
+            self.store.update(job_id, cancelled=True, status='cancelling', message='正在取消')
         return True
 
     def resume(self, job_id: str) -> bool:
@@ -351,6 +355,8 @@ class TaskRunner:
     def _run_api_job(self, job_id: str, cancel_event: threading.Event) -> None:
         job = self.store.get(job_id)
         if not job:
+            return
+        if cancel_event.is_set() or job.cancelled:
             return
         self.store.update(job_id, status='running', message='正在并发调用 API')
         futures: Dict[Future, Dict] = {}
