@@ -21,7 +21,7 @@ _OPENAI_EDIT_MODELS = {'gpt-image-2-client', 'gpt-image-2'}
 _GEMINI_NATIVE_MODELS = {'gemini-3.1-flash-image-preview'}
 
 # Timeout for API calls (seconds)
-_API_TIMEOUT = 120
+_API_TIMEOUT = 500
 
 
 class ApiClient:
@@ -67,6 +67,7 @@ class ApiClient:
                           moderation: Optional[str] = None) -> List[bytes]:
         url = f'{self._base_url}/v1/images/edits'
         max_retries = 3
+        errors: List[str] = []
 
         for attempt in range(max_retries):
             if cancel_event and cancel_event.is_set():
@@ -101,16 +102,21 @@ class ApiClient:
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get('Retry-After', '60'))
                     self._mark_limited(model, key, retry_after)
+                    msg = f'429 限流, 等待 {retry_after}s'
+                    errors.append(msg)
                     logger.debug(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
-                    # 等待 Retry-After 秒后再重试，让 key 有时间恢复
                     time.sleep(min(retry_after, 30))
                     continue
                 if resp.status_code in (500, 502, 503, 504):
-                    logger.debug(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
+                    detail = resp.text[:500]
+                    msg = f'{resp.status_code}: {detail}'
+                    errors.append(msg)
+                    logger.debug(f'Server error {resp.status_code} on {model}: {detail}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 if resp.status_code >= 400:
-                    raise RuntimeError(f'API request failed ({resp.status_code}): {resp.text[:1000]}')
+                    detail = resp.text[:500]
+                    raise RuntimeError(f'API 请求失败 ({resp.status_code}): {detail}')
                 resp.raise_for_status()
 
                 result = resp.json()
@@ -120,29 +126,34 @@ class ApiClient:
                     if b64:
                         images.append(base64.b64decode(b64))
                 if not images:
-                    raise RuntimeError(f'API returned no images: {result}')
+                    raise RuntimeError(f'API 未返回图片: {json.dumps(result, ensure_ascii=False)[:500]}')
                 return images
 
             except json.JSONDecodeError as e:
+                msg = f'JSON 解析错误: {e}'
+                errors.append(msg)
                 if attempt < max_retries - 1:
                     logger.debug(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 raise
             except requests.exceptions.RequestException as e:
+                msg = f'请求异常: {e}'
+                errors.append(msg)
                 if attempt < max_retries - 1:
                     logger.debug(f'Request error on {model}: {e}, retrying')
                     time.sleep(1)
                     continue
                 raise
 
-        raise RuntimeError(f'All {max_retries} attempts failed for {model}')
+        raise RuntimeError(f'All {max_retries} attempts failed for {model}: {"; ".join(errors)}')
 
     def _call_gemini_native(self, image_bytes: bytes, prompt: str, model: str, *,
                             cancel_event: Optional[threading.Event] = None) -> List[bytes]:
         url = f'{self._base_url}/v1beta/models/{model}:generateContent'
         max_retries = 3
         b64_image = base64.b64encode(image_bytes).decode('ascii')
+        errors: List[str] = []
 
         for attempt in range(max_retries):
             if cancel_event and cancel_event.is_set():
@@ -176,15 +187,21 @@ class ApiClient:
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get('Retry-After', '60'))
                     self._mark_limited(model, key, retry_after)
+                    msg = f'429 限流, 等待 {retry_after}s'
+                    errors.append(msg)
                     logger.debug(f'Rate limited on {model}, retry {attempt + 1}/{max_retries}, sleeping {retry_after}s')
                     time.sleep(min(retry_after, 30))
                     continue
                 if resp.status_code in (500, 502, 503, 504):
-                    logger.debug(f'Server error {resp.status_code} on {model}, retry {attempt + 1}')
+                    detail = resp.text[:500]
+                    msg = f'{resp.status_code}: {detail}'
+                    errors.append(msg)
+                    logger.debug(f'Server error {resp.status_code} on {model}: {detail}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 if resp.status_code >= 400:
-                    raise RuntimeError(f'API request failed ({resp.status_code}): {resp.text[:1000]}')
+                    detail = resp.text[:500]
+                    raise RuntimeError(f'API 请求失败 ({resp.status_code}): {detail}')
                 resp.raise_for_status()
 
                 result = resp.json()
@@ -196,20 +213,24 @@ class ApiClient:
                         if data:
                             images.append(base64.b64decode(data))
                 if not images:
-                    raise RuntimeError(f'API returned no images: {result}')
+                    raise RuntimeError(f'API 未返回图片: {json.dumps(result, ensure_ascii=False)[:500]}')
                 return images
 
             except json.JSONDecodeError as e:
+                msg = f'JSON 解析错误: {e}'
+                errors.append(msg)
                 if attempt < max_retries - 1:
                     logger.debug(f'JSON parse error on {model}: {e}, retry {attempt + 1}')
                     time.sleep(2)
                     continue
                 raise
             except requests.exceptions.RequestException as e:
+                msg = f'请求异常: {e}'
+                errors.append(msg)
                 if attempt < max_retries - 1:
                     logger.debug(f'Request error on {model}: {e}, retrying')
                     time.sleep(1)
                     continue
                 raise
 
-        raise RuntimeError(f'All {max_retries} attempts failed for {model}')
+        raise RuntimeError(f'All {max_retries} attempts failed for {model}: {"; ".join(errors)}')
