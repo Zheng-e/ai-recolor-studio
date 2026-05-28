@@ -199,6 +199,32 @@ class JobStore:
         ]
         record.progress = int((finished / total) * 100) if total else record.progress
 
+        # 自动纠正 job 状态：所有 combo 已到终态但 job 状态不一致时修正
+        if finished == total and total > 0:
+            if completed == total:
+                if record.status != 'completed':
+                    record.status = 'completed'
+                    record.progress = 100
+                    record.message = '全部完成'
+                    record.error = None
+            elif failed == total:
+                if record.status != 'failed':
+                    record.status = 'failed'
+                    record.message = '任务失败'
+                    record.error = '所有组合均失败'
+            elif cancelled == total:
+                if record.status != 'cancelled':
+                    record.status = 'cancelled'
+                    record.message = '已取消'
+            elif completed > 0:
+                if record.status not in ('completed_with_errors', 'completed'):
+                    record.status = 'completed_with_errors'
+                    record.message = '部分完成，存在失败组合'
+            else:
+                if record.status != 'failed':
+                    record.status = 'failed'
+                    record.message = '任务失败'
+
     @staticmethod
     def _persist(record: JobRecord) -> None:
         from .persistence import save_job_record
