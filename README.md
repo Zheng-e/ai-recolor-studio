@@ -12,7 +12,7 @@
 - 支持任务取消、失败/暂停任务恢复、单个删除、批量删除。
 - 支持下载单个任务的全部输出结果 ZIP。
 - 提供看板页面，展示任务状态、引擎分布、最近 7 天提交量和任务明细。
-- 支持两台固定服务器的前端负载选择：`192.168.0.186:8000` 与 `192.168.0.34:8000`。
+- 默认使用当前服务器，支持手动切换到固定服务器：`192.168.0.186:8000` 与 `192.168.0.34:8000`。
 
 ## 目录结构
 
@@ -39,7 +39,7 @@
 │   └── DESIGNER_USER_GUIDE.md     # 面向设计人员的完整使用手册
 ├── image_flux2_working.json       # ComfyUI 工作流 JSON
 ├── batch_comfyui_flux2_recolor.py # 独立批处理脚本
-├── nginx/nginx.conf               # 双服务器负载均衡示例
+├── nginx/nginx.conf               # 反向代理示例
 ├── tests/                         # 单元测试
 ├── Dockerfile
 ├── docker-compose.yml
@@ -140,7 +140,8 @@ storage_data:/app/storage
 | `SERVER_ID` | 当前主机名 | 服务标识 |
 | `SERVER_NAME` | `Server` | 服务显示名 |
 | `API_BASE_URL` | `https://147ai.com` | 云端 API 基础地址 |
-| `API_CONCURRENCY` | `3` | 云端 API 并发数 |
+| `API_CONCURRENCY` | `2` | 单个 API 任务内的云端请求并发数 |
+| `API_ACTIVE_JOBS` | `2` | 同时运行的 API 任务数 |
 
 ## 颜色文件格式
 
@@ -167,7 +168,7 @@ Pink: #e271a5
 ## Web 使用流程
 
 1. 打开 `/` 工作台。
-2. 选择目标服务器，默认“自动”会选择负载较低的服务器。
+2. 选择目标服务器，默认使用当前打开页面的服务器，也可以手动切换到其他服务器。
 3. 选择商品图文件夹。
 4. 选择颜色定义 TXT 文件。
 5. 选择改色引擎：ComfyUI 或 Cloud API。
@@ -336,16 +337,18 @@ pytest
 - JobStore 基础行为。
 - 部分 FastAPI 接口。
 
-## Nginx 负载均衡
+## Nginx 反向代理
 
-`nginx/nginx.conf` 提供了一个双服务器 least connection 配置示例：
+`nginx/nginx.conf` 提供了一个反向代理配置示例。默认只启用当前稳定的服务器：
 
 ```text
-server 192.168.0.186:8000;
-server 192.168.0.34:8000;
+server 192.168.0.186:8000 max_fails=2 fail_timeout=10s;
+# server 192.168.0.34:8000 max_fails=2 fail_timeout=10s;
 ```
 
-前端也内置了这两台服务器的选项，并在“自动”模式下查询 `/api/health`，选择运行中任务数加排队任务数更少的服务器提交。
+若 `192.168.0.34:8000` 恢复稳定，再取消注释加入 upstream；离线节点不要放入轮询池，否则代理请求会频繁等待连接超时。
+
+前端默认使用当前页面所在服务器，不再自动轮询所有固定服务器；需要时可以在页面右上角手动切换目标服务器。
 
 如需更换服务器地址，需要同步修改：
 

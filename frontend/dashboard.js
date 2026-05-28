@@ -1,7 +1,10 @@
-const SERVERS = [
+const REMOTE_SERVERS = [
   { id: '186', name: '服务器 A (186)', url: 'http://192.168.0.186:8000' },
   { id: '34', name: '服务器 B (34)', url: 'http://192.168.0.34:8000' },
 ];
+
+const POLL_INTERVAL_MS = 5000;
+const FETCH_TIMEOUT_MS = 2500;
 
 let currentServerUrl = '';
 let statusChart = null;
@@ -9,37 +12,41 @@ let engineChart = null;
 let dailyChart = null;
 let allJobs = [];
 let prevStatsJson = '';
+let prevTableHtml = '';
+let pollTimer = null;
+let refreshInFlight = false;
+let statusInFlight = false;
 
-async function fetchFromServer(baseUrl, url) {
-  const resp = await fetch(baseUrl + url);
-  if (!resp.ok) throw new Error(await resp.text());
-  return resp.json();
+function activeBaseUrl() {
+  return currentServerUrl || window.location.origin;
+}
+
+async function fetchFromServer(baseUrl, url, timeoutMs = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(baseUrl + url, {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    return await resp.json();
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 async function fetchStatsRaw() {
-  if (!currentServerUrl) {
-    const results = await Promise.allSettled(SERVERS.map(server => fetchFromServer(server.url, '/api/stats')));
-    return results.filter(result => result.status === 'fulfilled').map(result => result.value);
-  }
-  return [await fetchFromServer(currentServerUrl, '/api/stats')];
+  return [await fetchFromServer(activeBaseUrl(), '/api/stats')];
 }
 
 async function fetchJobs() {
-  if (!currentServerUrl) {
-    const results = await Promise.allSettled(
-      SERVERS.map(server => fetchFromServer(server.url, '/api/jobs').then(data =>
-        (data.jobs || []).map(job => ({ ...job, _server: server.name, _serverUrl: server.url }))
-      ))
-    );
-    const jobs = [];
-    for (const result of results) {
-      if (result.status === 'fulfilled') jobs.push(...result.value);
-    }
-    jobs.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-    return jobs;
-  }
-  const data = await fetchFromServer(currentServerUrl, '/api/jobs');
-  return (data.jobs || []).map(job => ({ ...job, _serverUrl: currentServerUrl }));
+  const data = await fetchFromServer(activeBaseUrl(), '/api/jobs');
+  const server = REMOTE_SERVERS.find(item => item.url === currentServerUrl);
+  const serverName = server?.name || '当前服务器';
+  return (data.jobs || [])
+    .map(job => ({ ...job, _server: serverName, _serverUrl: activeBaseUrl() }))
+    .sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
 }
 
 function mergeStats(statsList, jobs) {
@@ -58,6 +65,7 @@ function mergeStats(statsList, jobs) {
   };
   let durationSum = 0;
   let durationCount = 0;
+
   for (const stats of statsList) {
     merged.total_jobs += stats.total_jobs || 0;
     merged.total_combos += stats.total_combos || 0;
@@ -72,6 +80,7 @@ function mergeStats(statsList, jobs) {
       durationCount += stats.by_status.completed;
     }
   }
+
   merged.products = new Set((jobs || []).map(job => job.product_id).filter(Boolean)).size;
   merged.completion_rate = merged.total_combos > 0 ? merged.completed_combos / merged.total_combos : 0;
   merged.avg_duration_seconds = durationCount > 0 ? durationSum / durationCount : 0;
@@ -87,11 +96,21 @@ function formatDuration(seconds) {
 
 function formatTime(ts) {
   if (!ts || ts <= 0) return '-';
-  return new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return new Date(ts * 1000).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function escapeHtml(text) {
-  return String(text || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+  return String(text || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 const STATUS_COLORS = {
@@ -116,7 +135,10 @@ const STATUS_LABELS = {
   cancelling: '取消中',
 };
 
-const ENGINE_LABELS = { comfyui: 'ComfyUI 本地', api: 'API 并行' };
+const ENGINE_LABELS = {
+  comfyui: 'ComfyUI 本地',
+  api: 'API 并行',
+};
 
 function renderStatsCards(stats) {
   document.getElementById('statProducts').textContent = stats.products || 0;
@@ -136,9 +158,17 @@ function renderStatusChart(stats) {
     type: 'doughnut',
     data: {
       labels: entries.map(([key]) => STATUS_LABELS[key] || key),
-      datasets: [{ data: entries.map(([, value]) => value), backgroundColor: entries.map(([key]) => STATUS_COLORS[key] || '#6b7280'), borderWidth: 0 }],
+      datasets: [{
+        data: entries.map(([, value]) => value),
+        backgroundColor: entries.map(([key]) => STATUS_COLORS[key] || '#6b7280'),
+        borderWidth: 0,
+      }],
     },
-    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#94a3b8', padding: 12 } } } },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { color: '#94a3b8', padding: 12 } } },
+    },
   });
 }
 
@@ -152,7 +182,15 @@ function renderEngineChart(stats) {
       labels: entries.map(([key]) => ENGINE_LABELS[key] || key),
       datasets: [{ data: entries.map(([, value]) => value), backgroundColor: ['#2563eb', '#0ea5e9'], borderRadius: 6 }],
     },
-    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { color: '#94a3b8', stepSize: 1 }, grid: { color: 'rgba(148,163,184,0.08)' } }, x: { ticks: { color: '#94a3b8' }, grid: { display: false } } } },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        y: { beginAtZero: true, ticks: { color: '#94a3b8', stepSize: 1 }, grid: { color: 'rgba(148,163,184,0.08)' } },
+        x: { ticks: { color: '#94a3b8' }, grid: { display: false } },
+      },
+    },
   });
 }
 
@@ -164,9 +202,25 @@ function renderDailyChart(stats) {
     type: 'line',
     data: {
       labels: entries.map(([date]) => date.slice(5)),
-      datasets: [{ data: entries.map(([, value]) => value), borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', fill: true, tension: 0.3, pointRadius: 4, pointBackgroundColor: '#3b82f6' }],
+      datasets: [{
+        data: entries.map(([, value]) => value),
+        borderColor: '#3b82f6',
+        backgroundColor: 'rgba(59,130,246,0.1)',
+        fill: true,
+        tension: 0.3,
+        pointRadius: 4,
+        pointBackgroundColor: '#3b82f6',
+      }],
     },
-    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { color: '#94a3b8', stepSize: 1 }, grid: { color: 'rgba(148,163,184,0.08)' } }, x: { ticks: { color: '#94a3b8' }, grid: { display: false } } } },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        y: { beginAtZero: true, ticks: { color: '#94a3b8', stepSize: 1 }, grid: { color: 'rgba(148,163,184,0.08)' } },
+        x: { ticks: { color: '#94a3b8' }, grid: { display: false } },
+      },
+    },
   });
 }
 
@@ -178,9 +232,10 @@ function renderTable(jobs) {
     if (search && !(job.product_id || '').toLowerCase().includes(search) && !(job.garment_name || '').toLowerCase().includes(search)) return false;
     return true;
   });
-  document.getElementById('jobsTableBody').innerHTML = filtered.map(job => {
-    const imageCount = (job.image_paths || []).length;
-    const colorCount = (job.colors || []).length;
+
+  const html = filtered.map(job => {
+    const imageCount = job.images_count ?? (job.image_paths || []).length;
+    const colorCount = job.colors_count ?? (job.colors || []).length;
     const total = job.total_combos || imageCount * Math.max(1, colorCount);
     const done = job.completed_count ?? (job.completed_combos || []).length;
     const duration = ['completed', 'completed_with_errors'].includes(job.status) && job.created_at > 0 ? formatDuration(job.updated_at - job.created_at) : '-';
@@ -197,15 +252,26 @@ function renderTable(jobs) {
       <td>${duration}</td>
     </tr>`;
   }).join('');
+
+  if (html !== prevTableHtml) {
+    prevTableHtml = html;
+    document.getElementById('jobsTableBody').innerHTML = html;
+  }
 }
 
 async function refresh() {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
   try {
     const [statsList, jobs] = await Promise.all([fetchStatsRaw(), fetchJobs()]);
     allJobs = jobs;
     const stats = mergeStats(statsList, jobs);
     renderStatsCards(stats);
-    const statsJson = JSON.stringify({ by_status: stats.by_status, by_engine: stats.by_engine, daily: stats.daily_submissions });
+    const statsJson = JSON.stringify({
+      by_status: stats.by_status,
+      by_engine: stats.by_engine,
+      daily: stats.daily_submissions,
+    });
     if (statsJson !== prevStatsJson) {
       prevStatsJson = statsJson;
       renderStatusChart(stats);
@@ -215,52 +281,59 @@ async function refresh() {
     renderTable(jobs);
   } catch (error) {
     console.error('Dashboard refresh error:', error);
+  } finally {
+    refreshInFlight = false;
   }
 }
 
 async function refreshServerStatus() {
+  if (statusInFlight) return;
+  statusInFlight = true;
   const statusEl = document.getElementById('serverStatus');
-  if (!currentServerUrl) {
-    const results = await Promise.allSettled(
-      SERVERS.map(server => fetchFromServer(server.url, '/api/health').then(data => ({ name: server.name, running: data.running_jobs, queued: data.queued_jobs })))
-    );
-    statusEl.textContent = results.map(result => (
-      result.status === 'fulfilled' ? `${result.value.name}: 运行${result.value.running} 排队${result.value.queued}` : '服务器离线'
-    )).join(' | ');
-    return;
-  }
   try {
-    const data = await fetchFromServer(currentServerUrl, '/api/health');
-    statusEl.textContent = `运行中: ${data.running_jobs || 0} | 排队中: ${data.queued_jobs || 0}`;
+    const data = await fetchFromServer(activeBaseUrl(), '/api/server-info');
+    statusEl.textContent = `${data.server_name || '当前服务器'} | 运行中 ${data.running_jobs || 0} | 排队中 ${data.queued_jobs || 0}`;
   } catch {
     statusEl.textContent = '无法连接';
+  } finally {
+    statusInFlight = false;
   }
+}
+
+async function refreshAll() {
+  await Promise.all([refresh(), refreshServerStatus()]);
+}
+
+function startPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(refreshAll, POLL_INTERVAL_MS);
 }
 
 document.getElementById('serverSelect').addEventListener('change', async event => {
   currentServerUrl = event.target.value;
-  await Promise.all([refresh(), refreshServerStatus()]);
+  prevStatsJson = '';
+  prevTableHtml = '';
+  await refreshAll();
 });
-document.getElementById('tableSearch').addEventListener('input', () => renderTable(allJobs));
-document.getElementById('tableFilter').addEventListener('change', () => renderTable(allJobs));
 
-refresh();
-refreshServerStatus();
+document.getElementById('tableSearch').addEventListener('input', () => {
+  prevTableHtml = '';
+  renderTable(allJobs);
+});
+document.getElementById('tableFilter').addEventListener('change', () => {
+  prevTableHtml = '';
+  renderTable(allJobs);
+});
 
-let pollTimer = setInterval(() => {
-  refresh();
-  refreshServerStatus();
-}, 3000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    clearInterval(pollTimer);
+    if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
   } else {
-    refresh();
-    refreshServerStatus();
-    pollTimer = setInterval(() => {
-      refresh();
-      refreshServerStatus();
-    }, 3000);
+    refreshAll();
+    startPolling();
   }
 });
+
+refreshAll();
+startPolling();

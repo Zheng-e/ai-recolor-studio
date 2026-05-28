@@ -1,11 +1,25 @@
-const SERVERS = [
+const REMOTE_SERVERS = [
   { id: '186', name: '服务器 A (186)', url: 'http://192.168.0.186:8000' },
   { id: '34', name: '服务器 B (34)', url: 'http://192.168.0.34:8000' },
 ];
 
+const POLL_INTERVAL_MS = 5000;
+
 let currentServerUrl = '';
 let selectedJobIds = new Set();
 let _lastJobsJson = '';
+let pollTimer = null;
+let pollInFlight = false;
+
+function currentServer() {
+  return { id: 'current', name: '当前服务器', url: window.location.origin };
+}
+
+function activeServers() {
+  if (!currentServerUrl) return [currentServer()];
+  const configured = REMOTE_SERVERS.find(server => server.url === currentServerUrl);
+  return [configured || { id: currentServerUrl, name: currentServerUrl, url: currentServerUrl }];
+}
 
 async function errorText(resp) {
   try {
@@ -17,9 +31,16 @@ async function errorText(resp) {
 }
 
 async function fetchFromServer(baseUrl, url, options = {}) {
-  const resp = await fetch(baseUrl + url, options);
-  if (!resp.ok) throw new Error(await errorText(resp));
-  return resp.json();
+  const { timeoutMs = 2500, ...fetchOptions } = options;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(baseUrl + url, { cache: 'no-store', ...fetchOptions, signal: controller.signal });
+    if (!resp.ok) throw new Error(await errorText(resp));
+    return resp.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function api(url, options = {}) {
@@ -28,7 +49,7 @@ async function api(url, options = {}) {
 
 async function pickBestServer() {
   const results = await Promise.allSettled(
-    SERVERS.map(server => fetchFromServer(server.url, '/api/health').then(data => ({
+    activeServers().map(server => fetchFromServer(server.url, '/api/server-info').then(data => ({
       url: server.url,
       name: server.name,
       busy: (data.running_jobs || 0) + (data.queued_jobs || 0),
@@ -38,7 +59,7 @@ async function pickBestServer() {
     .filter(result => result.status === 'fulfilled')
     .map(result => result.value)
     .sort((a, b) => a.busy - b.busy);
-  if (!available.length) throw new Error('所有服务器均不可用');
+  if (!available.length) throw new Error('服务器不可用');
   return available[0];
 }
 
@@ -49,6 +70,12 @@ function escapeHtml(text) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function htmlToElement(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html.trim();
+  return template.content.firstElementChild;
 }
 
 function renderDefaultTemplates(templates) {
@@ -91,9 +118,20 @@ function renderCombo(combo) {
   `;
 }
 
+function comboSummary(job, loadedCount = 0) {
+  return `组合状态（${job.completed_count || 0}/${job.total_combos || loadedCount || 0}）`;
+}
+
 function renderComboList(job) {
   const combos = job.combos || [];
-  if (!combos.length) return '';
+  if (!combos.length) {
+    return `
+      <details class="results-preview" data-job-id="${escapeHtml(job.job_id)}" data-server-url="${escapeHtml(job._serverUrl || '')}" ontoggle="loadComboDetails(this)">
+        <summary data-job-field="comboSummary">${comboSummary(job)}</summary>
+        <div class="combo-grid"><div class="meta">展开后加载明细...</div></div>
+      </details>
+    `;
+  }
   const items = combos.map(combo => {
     combo._job_id = job.job_id;
     combo._serverUrl = job._serverUrl || '';
@@ -101,15 +139,56 @@ function renderComboList(job) {
   }).join('');
   return `
     <details class="results-preview">
-      <summary>组合状态（${job.completed_count || 0}/${job.total_combos || combos.length}）</summary>
+      <summary data-job-field="comboSummary">${comboSummary(job, combos.length)}</summary>
       <div class="combo-grid">${items}</div>
     </details>
   `;
 }
 
+async function loadComboDetails(details) {
+  if (!details.open || details.dataset.loaded === '1' || details.dataset.loading === '1') return;
+  details.dataset.loading = '1';
+  const grid = details.querySelector('.combo-grid');
+  try {
+    const jobId = details.dataset.jobId;
+    const baseUrl = details.dataset.serverUrl || currentServerUrl || '';
+    const job = await fetchFromServer(baseUrl, `/api/jobs/${encodeURIComponent(jobId)}`);
+    const combos = job.combos || [];
+    grid.innerHTML = combos.length
+      ? combos.map(combo => {
+          combo._job_id = job.job_id;
+          combo._serverUrl = details.dataset.serverUrl || '';
+          return renderCombo(combo);
+        }).join('')
+      : '<div class="meta">没有组合明细</div>';
+    details.dataset.loaded = '1';
+  } catch (err) {
+    grid.innerHTML = `<div class="meta error">${escapeHtml(err.message || '加载明细失败')}</div>`;
+  } finally {
+    details.dataset.loading = '0';
+  }
+}
+
+function jobRenderKey(job) {
+  return JSON.stringify({
+    id: job.job_id,
+    product_id: job.product_id || '',
+    status: job.status,
+    can_cancel: ['queued', 'running'].includes(job.status),
+    can_retry: ['paused', 'failed', 'cancelled', 'completed_with_errors'].includes(job.status),
+    can_delete: !['queued', 'running', 'cancelling'].includes(job.status),
+    can_download: (job.completed_count || 0) > 0,
+    error: job.error || '',
+    server: job._server || '',
+    server_url: job._serverUrl || '',
+  });
+}
+
 function jobCard(job) {
   const div = document.createElement('div');
   div.className = 'job';
+  div.dataset.jobId = job.job_id;
+  div.dataset.renderKey = jobRenderKey(job);
   const canCancel = ['queued', 'running'].includes(job.status);
   const canRetry = ['paused', 'failed', 'cancelled', 'completed_with_errors'].includes(job.status);
   const canDelete = !['queued', 'running', 'cancelling'].includes(job.status);
@@ -123,12 +202,12 @@ function jobCard(job) {
         <strong>${escapeHtml(job.product_id || job.job_id)}</strong>
         ${serverLabel}
       </div>
-      <span class="badge badge-${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>
+      <span class="badge badge-${escapeHtml(job.status)}" data-job-field="status">${escapeHtml(job.status)}</span>
     </div>
     <div class="meta">${escapeHtml(job.garment_name || '')} · ${escapeHtml(job.input_name || '')}</div>
-    <div class="progress"><div style="width:${job.progress || 0}%"></div></div>
-    <div class="meta">${escapeHtml(job.message || '')}</div>
-    <div class="meta">进度：${job.progress || 0}% · 完成：${job.completed_count || 0}/${job.total_combos || 0} · 失败：${job.failed_count || 0}</div>
+    <div class="progress"><div data-job-field="progressBar" style="width:${job.progress || 0}%"></div></div>
+    <div class="meta" data-job-field="message">${escapeHtml(job.message || '')}</div>
+    <div class="meta" data-job-field="progressText">进度：${job.progress || 0}% · 完成：${job.completed_count || 0}/${job.total_combos || 0} · 失败：${job.failed_count || 0}</div>
     <div class="job-actions">
       ${canCancel ? `<button class="cancel-btn" onclick="cancelJob('${escapeHtml(job.job_id)}', '${escapeHtml(job._serverUrl || '')}', this)">取消任务</button>` : ''}
       ${canRetry ? `<button class="resume-btn" onclick="retryJob('${escapeHtml(job.job_id)}', '${escapeHtml(job._serverUrl || '')}', this)">重试未完成</button>` : ''}
@@ -141,12 +220,30 @@ function jobCard(job) {
   return div;
 }
 
+function patchJobCard(card, job) {
+  const progress = job.progress || 0;
+  const status = card.querySelector('[data-job-field="status"]');
+  if (status) {
+    status.className = `badge badge-${job.status}`;
+    status.textContent = job.status;
+  }
+  const progressBar = card.querySelector('[data-job-field="progressBar"]');
+  if (progressBar) progressBar.style.width = `${progress}%`;
+  const message = card.querySelector('[data-job-field="message"]');
+  if (message && message.textContent !== (job.message || '')) message.textContent = job.message || '';
+  const progressText = card.querySelector('[data-job-field="progressText"]');
+  const nextProgressText = `进度：${progress}% · 完成：${job.completed_count || 0}/${job.total_combos || 0} · 失败：${job.failed_count || 0}`;
+  if (progressText && progressText.textContent !== nextProgressText) progressText.textContent = nextProgressText;
+  const summary = card.querySelector('[data-job-field="comboSummary"]');
+  const nextSummary = comboSummary(job);
+  if (summary && summary.textContent !== nextSummary) summary.textContent = nextSummary;
+}
+
 async function mutateJob(jobId, serverUrl, path, method, btn) {
   btn.disabled = true;
   try {
     const baseUrl = serverUrl || currentServerUrl || '';
-    const resp = await fetch(`${baseUrl}${path}`, { method });
-    if (!resp.ok) throw new Error(await errorText(resp));
+    await fetchFromServer(baseUrl, path, { method, timeoutMs: 10000 });
     await refreshJobs();
   } catch (err) {
     alert(err.message || '操作失败');
@@ -173,12 +270,12 @@ async function retryCombo(jobId, serverUrl, imageIndex, colorIndex, btn) {
   btn.disabled = true;
   try {
     const baseUrl = serverUrl || currentServerUrl || '';
-    const resp = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(jobId)}/combos/retry`, {
+    await fetchFromServer(baseUrl, `/api/jobs/${encodeURIComponent(jobId)}/combos/retry`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ image_index: imageIndex, color_index: colorIndex }),
+      timeoutMs: 10000,
     });
-    if (!resp.ok) throw new Error(await errorText(resp));
     await refreshJobs();
   } catch (err) {
     alert(err.message || '重试失败');
@@ -227,12 +324,12 @@ async function deleteSelected() {
   try {
     for (const [serverUrl, jobIds] of Object.entries(byServer)) {
       const baseUrl = serverUrl || currentServerUrl || '';
-      const resp = await fetch(`${baseUrl}/api/jobs/batch-delete`, {
+      await fetchFromServer(baseUrl, '/api/jobs/batch-delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ job_ids: jobIds }),
+        timeoutMs: 15000,
       });
-      if (!resp.ok) throw new Error(await errorText(resp));
     }
     selectedJobIds.clear();
     await refreshJobs();
@@ -248,7 +345,7 @@ async function refreshJobs() {
   let allJobs = [];
   if (!currentServerUrl) {
     const results = await Promise.allSettled(
-      SERVERS.map(server => fetchFromServer(server.url, '/api/jobs?engine=comfyui').then(data => ({
+      activeServers().map(server => fetchFromServer(server.url, '/api/jobs?engine=comfyui').then(data => ({
         server: server.name,
         serverUrl: server.url,
         jobs: data.jobs || [],
@@ -264,7 +361,7 @@ async function refreshJobs() {
       }
     }
   } else {
-    const server = SERVERS.find(item => item.url === currentServerUrl);
+    const server = REMOTE_SERVERS.find(item => item.url === currentServerUrl);
     try {
       const data = await api('/api/jobs?engine=comfyui');
       allJobs = (data.jobs || []).map(job => ({ ...job, _server: server?.name || currentServerUrl, _serverUrl: currentServerUrl }));
@@ -280,12 +377,33 @@ async function refreshJobs() {
   }
   _lastJobsJson = jobsJson;
   const list = document.getElementById('jobsList');
-  list.innerHTML = '';
   if (!allJobs.length) {
-    list.innerHTML = '<div class="empty">还没有本地任务。</div>';
-  } else {
-    allJobs.forEach(job => list.appendChild(jobCard(job)));
+    list.replaceChildren(htmlToElement('<div class="empty">还没有本地任务。</div>'));
+    updateBatchButtons();
+    return;
   }
+
+  const seen = new Set();
+  list.querySelector('.empty')?.remove();
+  for (const job of allJobs) {
+    seen.add(job.job_id);
+    const nextKey = jobRenderKey(job);
+    let card = list.querySelector(`.job[data-job-id="${job.job_id}"]`);
+    if (!card) {
+      card = jobCard(job);
+    } else if (card.dataset.renderKey !== nextKey) {
+      const replacement = jobCard(job);
+      card.replaceWith(replacement);
+      card = replacement;
+    } else {
+      patchJobCard(card, job);
+    }
+    card.dataset.renderKey = nextKey;
+    list.appendChild(card);
+  }
+  list.querySelectorAll('.job[data-job-id]').forEach(card => {
+    if (!seen.has(card.dataset.jobId)) card.remove();
+  });
   updateBatchButtons();
 }
 
@@ -329,17 +447,9 @@ async function submitJob() {
     form.append('colors_txt', colorsTxt);
     images.forEach(file => form.append('images', file));
 
-    let submitUrl;
-    if (currentServerUrl) {
-      submitUrl = `${currentServerUrl}/api/jobs`;
-    } else {
-      const best = await pickBestServer();
-      submitUrl = `${best.url}/api/jobs`;
-      status.textContent = `分配到 ${best.name}（负载最低）...`;
-    }
-    const resp = await fetch(submitUrl, { method: 'POST', body: form });
-    if (!resp.ok) throw new Error(await errorText(resp));
-    const result = await resp.json();
+    const best = currentServerUrl ? { url: currentServerUrl, name: currentServerUrl } : await pickBestServer();
+    status.textContent = `提交到 ${best.name}...`;
+    const result = await fetchFromServer(best.url, '/api/jobs', { method: 'POST', body: form, timeoutMs: 60000 });
     status.textContent = `已提交任务 ${folderName || result.job_id}`;
     await refreshJobs();
   } catch (err) {
@@ -355,7 +465,7 @@ async function refreshServerStatus() {
   const statusEl = document.getElementById('serverStatus');
   if (!currentServerUrl) {
     const results = await Promise.allSettled(
-      SERVERS.map(server => fetchFromServer(server.url, '/api/health').then(data => ({
+      activeServers().map(server => fetchFromServer(server.url, '/api/server-info').then(data => ({
         name: server.name,
         running: data.running_jobs || 0,
         queued: data.queued_jobs || 0,
@@ -369,40 +479,44 @@ async function refreshServerStatus() {
     return;
   }
   try {
-    const info = await api('/api/health');
+    const info = await api('/api/server-info');
     statusEl.textContent = `运行中: ${info.running_jobs || 0} | 排队中: ${info.queued_jobs || 0}`;
   } catch {
     statusEl.textContent = '无法连接';
   }
 }
 
+async function pollNow() {
+  if (pollInFlight || document.hidden) return;
+  pollInFlight = true;
+  try {
+    await Promise.all([refreshJobs(), refreshServerStatus()]);
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+function startPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(pollNow, POLL_INTERVAL_MS);
+}
+
 document.getElementById('submitBtn').addEventListener('click', submitJob);
 document.getElementById('refreshBtn').addEventListener('click', refreshJobs);
 document.getElementById('serverSelect').addEventListener('change', async event => {
   currentServerUrl = event.target.value;
-  await refreshServerStatus();
-  await refreshJobs();
+  await Promise.all([refreshServerStatus(), refreshJobs()]);
 });
 
 loadDefaults();
-refreshServerStatus();
-refreshJobs();
-
-// 页面可见时 3 秒轮询，不可见时暂停
-let pollTimer = setInterval(() => {
-  refreshJobs();
-  refreshServerStatus();
-}, 3000);
+pollNow();
+startPolling();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     clearInterval(pollTimer);
     pollTimer = null;
   } else {
-    refreshJobs();
-    refreshServerStatus();
-    pollTimer = setInterval(() => {
-      refreshJobs();
-      refreshServerStatus();
-    }, 3000);
+    pollNow();
+    startPolling();
   }
 });
