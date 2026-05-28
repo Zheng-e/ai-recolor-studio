@@ -43,6 +43,7 @@ app.add_middleware(
 
 STORE = JobStore()
 RUNNER = TaskRunner(STORE)
+_comfy_health_cache = {'checked_at': 0.0, 'ok': False}
 
 # 去重：记录最近的下载日志，避免浏览器多次请求导致重复打印
 _recent_download_logs: dict[str, float] = {}
@@ -66,6 +67,9 @@ def _dedup_download_log(job_id: str, ip: str, product_id: str) -> None:
 @app.on_event('startup')
 def on_startup():
     STORE.restore_from_disk()
+    recovered = RUNNER.recover_queued_jobs()
+    if recovered:
+        print(f'[{datetime.now():%m-%d %H:%M:%S}] [恢复队列] 已重新调度 {recovered} 个 queued 任务')
 
 
 @app.on_event('shutdown')
@@ -200,8 +204,11 @@ def create_job(
 
 
 @app.get('/api/jobs')
-def list_jobs(engine: str = Query('', description='Optional engine filter')) -> dict:
-    jobs = [asdict(job) for job in STORE.list()]
+def list_jobs(
+    engine: str = Query('', description='Optional engine filter'),
+    include_details: bool = Query(False, description='Return full job payloads including combo details'),
+) -> dict:
+    jobs = [_job_to_dict(job, include_details=include_details) for job in STORE.list()]
     if engine:
         jobs = [job for job in jobs if (job.get('engine') or 'comfyui') == engine]
     return {'jobs': jobs}
@@ -393,7 +400,7 @@ def health() -> dict:
         'ok': True,
         'server_id': SERVER_ID,
         'server_name': SERVER_NAME,
-        'comfyui_ok': RUNNER.client.check_health(),
+        'comfyui_ok': _cached_comfy_health(),
         'running_jobs': sum(1 for job in jobs if job.status == 'running'),
         'queued_jobs': sum(1 for job in jobs if job.status == 'queued'),
         'total_jobs': len(jobs),
@@ -413,6 +420,36 @@ def server_info() -> dict:
         'queued_jobs': sum(1 for job in jobs if job.status == 'queued'),
         'total_jobs': len(jobs),
     }
+
+
+def _cached_comfy_health() -> bool:
+    now = time.time()
+    if now - _comfy_health_cache['checked_at'] < 10:
+        return bool(_comfy_health_cache['ok'])
+    ok = RUNNER.client.check_health(timeout=1.0)
+    _comfy_health_cache.update({'checked_at': now, 'ok': ok})
+    return ok
+
+
+def _job_to_dict(job, include_details: bool = False) -> dict:
+    data = asdict(job)
+    if include_details:
+        return data
+
+    data['images_count'] = len(job.image_paths or [])
+    data['colors_count'] = len(job.colors or [])
+    for key in (
+        'combos',
+        'image_paths',
+        'colors',
+        'colors_text',
+        'completed_combos',
+        'prompt',
+        'prompt_template',
+        'moderation',
+    ):
+        data.pop(key, None)
+    return data
 
 
 def _build_colors_text(colors_txt: UploadFile | None, colors_text: str, manual_colors_text: str) -> str:

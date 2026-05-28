@@ -18,9 +18,9 @@ class ComfyClient:
     def __init__(self, comfy_url: str):
         self.comfy_url = comfy_url.rstrip('/')
 
-    def check_health(self) -> bool:
+    def check_health(self, timeout: float = 5.0) -> bool:
         try:
-            resp = requests.get(f'{self.comfy_url}/system_stats', timeout=5)
+            resp = requests.get(f'{self.comfy_url}/system_stats', timeout=timeout)
             return resp.status_code == 200
         except requests.RequestException:
             return False

@@ -83,6 +83,28 @@ class TaskRunner:
         self._api_job_executor.shutdown(wait=wait, cancel_futures=True)
         self._fallback_executor.shutdown(wait=wait, cancel_futures=True)
 
+    def recover_queued_jobs(self) -> int:
+        recovered = 0
+        for job in self.store.list():
+            if job.status not in ('queued', 'paused') or job.cancelled:
+                continue
+            if not self._verify_upload_files(job.job_id):
+                continue
+            if job.status == 'paused':
+                self.store.reset_uncompleted_combos(job.job_id)
+                self.store.update(job.job_id, status='queued', message='服务启动后自动恢复队列', cancelled=False, error=None)
+            cancel_event = threading.Event()
+            with self._cancel_lock:
+                if job.job_id in self._cancel_events:
+                    continue
+                self._cancel_events[job.job_id] = cancel_event
+            if job.engine == 'api':
+                self._api_job_executor.submit(self._run_api_job, job.job_id, cancel_event)
+            else:
+                self._local_queue.put((job.job_id, cancel_event))
+            recovered += 1
+        return recovered
+
     def submit(
         self,
         product_id: str = '',
@@ -360,6 +382,7 @@ class TaskRunner:
             return
         self.store.update(job_id, status='running', message='正在并发调用 API')
         futures: Dict[Future, Dict] = {}
+        fallback_futures: Dict[Future, Dict] = {}
 
         try:
             pending = [combo for combo in job.combos if combo.get('status') == 'queued']
@@ -392,6 +415,7 @@ class TaskRunner:
                     output_root,
                     cancel_event,
                     latest.moderation or '',
+                    fallback_futures,
                 )
                 futures[future] = combo
 
@@ -400,6 +424,30 @@ class TaskRunner:
                 if cancel_event.is_set() and not future.done():
                     future.cancel()
                     continue
+                try:
+                    future.result()
+                except CancelledError:
+                    self.store.update_combo(
+                        job_id,
+                        combo['image_index'],
+                        combo['color_index'],
+                        status='cancelled',
+                        finished_at=time.time(),
+                    )
+                except Exception as exc:
+                    self.store.update_combo(
+                        job_id,
+                        combo['image_index'],
+                        combo['color_index'],
+                        status='failed',
+                        error=str(exc),
+                        finished_at=time.time(),
+                    )
+                self.store.update(job_id, message=f'完成 {self._completed_message(job_id)}')
+
+            # 等待所有本地兜底任务完成
+            for future in as_completed(fallback_futures):
+                combo = fallback_futures[future]
                 try:
                     future.result()
                 except CancelledError:
@@ -438,6 +486,7 @@ class TaskRunner:
         output_root: Path,
         cancel_event: threading.Event,
         moderation: str = '',
+        fallback_futures: Optional[Dict[Future, Dict]] = None,
     ) -> None:
         if cancel_event.is_set():
             raise CancelledError()
@@ -482,6 +531,7 @@ class TaskRunner:
                 self._submit_fallback(
                     job_id, combo, image_path, garment_name,
                     prompt_template, output_root, cancel_event, str(last_exc),
+                    fallback_futures,
                 )
                 return
             raise last_exc
@@ -517,6 +567,7 @@ class TaskRunner:
         output_root: Path,
         cancel_event: threading.Event,
         reason: str,
+        fallback_futures: Optional[Dict[Future, Dict]] = None,
     ) -> None:
         self.store.update_combo(
             job_id,
@@ -530,7 +581,7 @@ class TaskRunner:
         job = self.store.get(job_id)
         if not job:
             return
-        self._fallback_executor.submit(
+        future = self._fallback_executor.submit(
             self._run_comfyui_combo,
             job_id,
             combo,
@@ -549,6 +600,8 @@ class TaskRunner:
             actual_engine='comfyui_fallback',
             fallback_reason=reason,
         )
+        if fallback_futures is not None:
+            fallback_futures[future] = combo
 
     def _run_comfyui_combo(
         self,
@@ -729,6 +782,50 @@ class TaskRunner:
             return
         if job.cancelled_count:
             self.store.update(job_id, status='cancelled', message='已取消')
+            self._log_job_finished(job)
+            return
+
+        # 等待正在运行的 combo 完成（它们有 worker 在处理）
+        running_count = sum(1 for c in job.combos if c.get('status') == 'running')
+        if running_count > 0:
+            for _ in range(30):
+                time.sleep(1)
+                if cancel_event.is_set():
+                    self._mark_unfinished_cancelled(job_id)
+                    self.store.update(job_id, status='cancelled', message='已取消')
+                    return
+                job = self.store.get(job_id)
+                if not job:
+                    return
+                running_count = sum(1 for c in job.combos if c.get('status') == 'running')
+                if running_count == 0:
+                    break
+
+        # 重新读取最新状态
+        job = self.store.get(job_id)
+        if not job:
+            return
+
+        # 只取消 queued（从未启动）的 combo，running 的已在上方等待过
+        queued_count = sum(1 for c in job.combos if c.get('status') == 'queued')
+        still_running = sum(1 for c in job.combos if c.get('status') == 'running')
+        if queued_count or still_running:
+            pending_count = queued_count + still_running
+            for combo in job.combos:
+                if combo.get('status') in ('queued', 'running'):
+                    self.store.update_combo(
+                        job_id, combo['image_index'], combo['color_index'],
+                        status='cancelled', finished_at=time.time(),
+                    )
+            job = self.store.get(job_id)
+            if not job:
+                return
+            if job.completed_count:
+                self.store.update(job_id, status='completed_with_errors',
+                                  message=f'部分完成 ({job.completed_count}/{job.total_combos})，{pending_count} 个组合未处理')
+            else:
+                self.store.update(job_id, status='failed',
+                                  error=f'{pending_count} 个组合未处理', message='任务失败')
             self._log_job_finished(job)
             return
         if job.failed_count and job.completed_count:
