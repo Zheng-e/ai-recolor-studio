@@ -2,6 +2,7 @@ import pytest
 
 from backend.colors import ColorParseError
 from backend.tasks import (
+    TaskRunner,
     _parse_colors_text,
     hex_to_rgb,
     job_id_safe,
@@ -94,3 +95,70 @@ class TestJobIdSafe:
     def test_max_length(self):
         result = job_id_safe('a' * 100)
         assert len(result) <= 40
+
+
+class TestTaskRunnerRecovery:
+    def test_recover_queued_jobs_submits_api_jobs(self, monkeypatch):
+        class DummyStore:
+            def list(self):
+                return [
+                    type('Job', (), {'job_id': 'queued-api', 'status': 'queued', 'engine': 'api', 'cancelled': False})(),
+                    type('Job', (), {'job_id': 'done-api', 'status': 'completed', 'engine': 'api', 'cancelled': False})(),
+                ]
+
+        runner = object.__new__(TaskRunner)
+        runner.store = DummyStore()
+        runner._verify_upload_files = lambda job_id: True
+        runner._cancel_events = {}
+        import threading
+        runner._cancel_lock = threading.Lock()
+        submitted = []
+
+        class DummyExecutor:
+            def submit(self, fn, job_id, event):
+                submitted.append((fn.__name__, job_id, event.is_set()))
+
+        runner._api_job_executor = DummyExecutor()
+        runner._local_queue = None
+
+        recovered = TaskRunner.recover_queued_jobs(runner)
+
+        assert recovered == 1
+        assert submitted == [('_run_api_job', 'queued-api', False)]
+        assert 'queued-api' in runner._cancel_events
+
+    def test_recover_paused_jobs_resets_and_requeues(self, monkeypatch):
+        paused = type('Job', (), {'job_id': 'paused-local', 'status': 'paused', 'engine': 'comfyui', 'cancelled': False})()
+        updates = []
+        reset = []
+        queued = []
+
+        class DummyStore:
+            def list(self):
+                return [paused]
+
+            def reset_uncompleted_combos(self, job_id):
+                reset.append(job_id)
+
+            def update(self, job_id, **kwargs):
+                updates.append((job_id, kwargs))
+
+        class DummyQueue:
+            def put(self, item):
+                queued.append(item[0])
+
+        runner = object.__new__(TaskRunner)
+        runner.store = DummyStore()
+        runner._verify_upload_files = lambda job_id: True
+        runner._cancel_events = {}
+        import threading
+        runner._cancel_lock = threading.Lock()
+        runner._local_queue = DummyQueue()
+
+        recovered = TaskRunner.recover_queued_jobs(runner)
+
+        assert recovered == 1
+        assert reset == ['paused-local']
+        assert updates[0][0] == 'paused-local'
+        assert updates[0][1]['status'] == 'queued'
+        assert queued == ['paused-local']
