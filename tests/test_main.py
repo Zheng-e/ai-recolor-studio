@@ -110,6 +110,65 @@ class TestListJobsEndpoint:
         assert resp.status_code == 200
         assert resp.json()['jobs'] == []
 
+    def test_list_jobs_returns_lightweight_summaries_by_default(self, client):
+        STORE.create(
+            status='queued',
+            engine='api',
+            colors_text='COLORS\n红色: #ff0000',
+            image_paths=['storage/uploads/product/image.png'],
+            colors=[{'name': '红色', 'hex': '#ff0000'}],
+            combos=[{
+                'image_index': 0,
+                'color_index': 0,
+                'image_name': 'image.png',
+                'color_name': '红色',
+                'hex': '#ff0000',
+                'status': 'queued',
+                'output_files': [],
+                'error': None,
+            }],
+        )
+
+        resp = client.get('/api/jobs')
+
+        assert resp.status_code == 200
+        job = resp.json()['jobs'][0]
+        assert 'combos' not in job
+        assert 'image_paths' not in job
+        assert 'completed_combos' not in job
+        assert 'colors_text' not in job
+        assert 'prompt_template' not in job
+        assert job['total_combos'] == 1
+        assert job['images_count'] == 1
+        assert job['colors_count'] == 1
+
+    def test_list_jobs_can_include_full_details(self, client):
+        STORE.create(
+            status='queued',
+            engine='api',
+            colors_text='COLORS\n红色: #ff0000',
+            image_paths=['storage/uploads/product/image.png'],
+            colors=[{'name': '红色', 'hex': '#ff0000'}],
+            combos=[{
+                'image_index': 0,
+                'color_index': 0,
+                'image_name': 'image.png',
+                'color_name': '红色',
+                'hex': '#ff0000',
+                'status': 'queued',
+                'output_files': [],
+                'error': None,
+            }],
+        )
+
+        resp = client.get('/api/jobs?include_details=1')
+
+        assert resp.status_code == 200
+        job = resp.json()['jobs'][0]
+        assert len(job['combos']) == 1
+        assert job['image_paths'] == ['storage/uploads/product/image.png']
+        assert job['colors_text'] == 'COLORS\n红色: #ff0000'
+
     def test_filter_by_engine(self, client):
         STORE.create(status='queued', engine='comfyui')
         STORE.create(status='queued', engine='api')
