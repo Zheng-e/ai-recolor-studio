@@ -49,8 +49,19 @@
         <input id="colorsTxtFile" type="file" accept=".txt,text/plain" />
       </section>
 
+      <details class="card batch-upload-section" open>
+        <summary>
+          <h3 style="margin:0;cursor:pointer;">批量上传（多文件夹）</h3>
+        </summary>
+        <div style="margin-top:12px;">
+          <label>选择包含多个商品子文件夹的根目录</label>
+          <input id="batchFolderInput" type="file" webkitdirectory directory multiple />
+          <div id="batchPreview" class="batch-preview"></div>
+        </div>
+      </details>
+
       <section class="card required-card compact-actions">
-        <button id="submitBtn" type="button" class="full-width">开始本地改色</button>
+        <button id="submitBtn" type="button" class="full-width">开始改色</button>
       </section>
     </aside>
 

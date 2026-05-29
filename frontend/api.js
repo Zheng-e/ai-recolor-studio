@@ -280,35 +280,75 @@ async function submitJob() {
   btn.textContent = '提交中...';
   try {
     status.textContent = '提交中...';
-    const files = Array.from(document.getElementById('imageFiles').files || []);
-    const images = files.filter(file => file.type.startsWith('image/'));
-    if (!images.length) throw new Error('请选择包含商品图的文件夹');
-    const colorsTxt = document.getElementById('colorsTxtFile').files[0];
-    if (!colorsTxt) throw new Error('请上传颜色定义 TXT 文件');
-
-    const folderName = images[0].webkitRelativePath?.split('/')[0] || '';
-    const form = new FormData();
-    form.append('product_id', folderName);
-    form.append('garment_name', document.getElementById('garmentName').value || '');
-    form.append('api_model', document.getElementById('apiModel').value);
-    form.append('prompt_template', document.getElementById('promptTemplate').value || '');
-    form.append('manual_colors_text', normalizeManualColors(document.getElementById('manualColors').value));
-    form.append('engine', 'api');
-    form.append('colors_txt', colorsTxt);
-    images.forEach(file => form.append('images', file));
-
-    const best = currentServerUrl ? { url: currentServerUrl, name: currentServerUrl } : await pickBestServer();
-    status.textContent = `提交到 ${best.name}...`;
-    const result = await fetchFromServer(best.url, '/api/jobs', { method: 'POST', body: form, timeoutMs: 60000 });
-    status.textContent = `已提交 API 任务 ${folderName || result.job_id}`;
+    const groups = window._batchGroups;
+    if (groups && Object.keys(groups).length) {
+      await _submitBatch(status, groups);
+    } else {
+      await _submitSingle(status);
+    }
     await refreshJobs();
   } catch (err) {
     status.textContent = `提交失败：${err.message || '未知错误'}`;
     alert(err.message || '提交失败');
   } finally {
     btn.disabled = false;
-    btn.textContent = '开始 API 并行改色';
+    btn.textContent = '开始改色';
   }
+}
+
+async function _submitSingle(status) {
+  const files = Array.from(document.getElementById('imageFiles').files || []);
+  const images = files.filter(file => file.type.startsWith('image/'));
+  if (!images.length) throw new Error('请选择包含商品图的文件夹');
+  const colorsTxt = document.getElementById('colorsTxtFile').files[0];
+  if (!colorsTxt) throw new Error('请上传颜色定义 TXT 文件');
+
+  const folderName = images[0].webkitRelativePath?.split('/')[0] || '';
+  const form = new FormData();
+  form.append('product_id', folderName);
+  form.append('garment_name', document.getElementById('garmentName').value || '');
+  form.append('api_model', document.getElementById('apiModel').value);
+  form.append('prompt_template', document.getElementById('promptTemplate').value || '');
+  form.append('manual_colors_text', normalizeManualColors(document.getElementById('manualColors').value));
+  form.append('engine', 'api');
+  form.append('colors_txt', colorsTxt);
+  images.forEach(file => form.append('images', file));
+
+  const best = currentServerUrl ? { url: currentServerUrl, name: currentServerUrl } : await pickBestServer();
+  status.textContent = `提交到 ${best.name}...`;
+  const result = await fetchFromServer(best.url, '/api/jobs', { method: 'POST', body: form, timeoutMs: 60000 });
+  status.textContent = `已提交 API 任务 ${folderName || result.job_id}`;
+}
+
+async function _submitBatch(status, groups) {
+  const allFiles = [];
+  const filePaths = {};
+  let idx = 0;
+  for (const [folderName, grp] of Object.entries(groups)) {
+    if (!grp.images.length || !grp.txtFile) continue;
+    for (const img of grp.images) {
+      filePaths[String(idx)] = img.webkitRelativePath;
+      allFiles.push(img);
+      idx++;
+    }
+    filePaths[String(idx)] = grp.txtFile.webkitRelativePath;
+    allFiles.push(grp.txtFile);
+    idx++;
+  }
+  if (!allFiles.length) throw new Error('没有有效的商品文件夹（需要图片和 TXT 文件）');
+  const form = new FormData();
+  form.append('file_paths', JSON.stringify(filePaths));
+  form.append('prompt_template', document.getElementById('promptTemplate').value || '');
+  form.append('manual_colors_text', normalizeManualColors(document.getElementById('manualColors').value));
+  form.append('api_model', document.getElementById('apiModel').value);
+  form.append('engine', 'api');
+  allFiles.forEach(file => form.append('files', file));
+  const best = currentServerUrl ? { url: currentServerUrl, name: currentServerUrl } : await pickBestServer();
+  status.textContent = `批量提交到 ${best.name}...`;
+  const result = await fetchFromServer(best.url, '/api/jobs/batch', { method: 'POST', body: form, timeoutMs: 120000 });
+  let msg = `批量提交完成：${result.job_ids?.length || 0} 个任务`;
+  if (result.errors?.length) msg += `，${result.errors.length} 个失败`;
+  status.textContent = msg;
 }
 
 async function retryCombo(jobId, serverUrl, imageIndex, colorIndex, btn) {
@@ -340,6 +380,7 @@ async function mutate(action, jobId, serverUrl, button) {
   try {
     const baseUrl = serverUrl || currentServerUrl || '';
     await fetchFromServer(baseUrl, config.path, { method: config.method, timeoutMs: 10000 });
+    await new Promise(resolve => setTimeout(resolve, 300));
     await refreshJobs();
   } catch (err) {
     alert(err.message || '操作失败');
@@ -386,6 +427,66 @@ function startPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(pollNow, POLL_INTERVAL_MS);
 }
+
+// --- Batch Upload ---
+function discoverBatchFolders(fileList) {
+  const files = Array.from(fileList);
+  const groups = {};
+  for (const file of files) {
+    const parts = file.webkitRelativePath.split('/');
+    if (parts.length < 3) continue;
+    const folderName = parts[1];
+    if (!groups[folderName]) {
+      groups[folderName] = { images: [], txtFiles: [] };
+    }
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (['jpg', 'jpeg', 'png', 'webp', 'bmp'].includes(ext)) {
+      groups[folderName].images.push(file);
+    } else if (ext === 'txt') {
+      groups[folderName].txtFiles.push(file);
+    }
+  }
+  for (const folderName of Object.keys(groups)) {
+    const grp = groups[folderName];
+    const exact = grp.txtFiles.find(f => f.name === `${folderName}.txt`);
+    grp.txtFile = exact || grp.txtFiles[0] || null;
+  }
+  return groups;
+}
+
+function renderBatchPreview(groups) {
+  const container = document.getElementById('batchPreview');
+  const entries = Object.entries(groups);
+  if (!entries.length) {
+    container.innerHTML = '<div class="meta">未发现子文件夹</div>';
+    return;
+  }
+  let validCount = 0;
+  let html = '<div class="batch-folder-list">';
+  for (const [name, grp] of entries) {
+    const hasImages = grp.images.length > 0;
+    const hasTxt = grp.txtFile !== null;
+    const isValid = hasImages && hasTxt;
+    if (isValid) validCount++;
+    const statusIcon = isValid ? '&#10003;' : '&#10007;';
+    const statusClass = isValid ? 'batch-ok' : 'batch-error';
+    const txtLabel = hasTxt ? grp.txtFile.name : '缺失';
+    html += `<div class="batch-folder-item ${statusClass}">
+      <span class="batch-status">${statusIcon}</span>
+      <span class="batch-folder-name">${escapeHtml(name)}</span>
+      <span class="batch-meta">${grp.images.length} 图 · TXT: ${escapeHtml(txtLabel)}</span>
+    </div>`;
+  }
+  html += '</div>';
+  html += `<div class="batch-summary">发现 ${entries.length} 个子文件夹，${validCount} 个可提交</div>`;
+  container.innerHTML = html;
+}
+
+document.getElementById('batchFolderInput').addEventListener('change', e => {
+  const groups = discoverBatchFolders(e.target.files);
+  renderBatchPreview(groups);
+  window._batchGroups = groups;
+});
 
 document.getElementById('submitBtn').addEventListener('click', submitJob);
 document.getElementById('refreshBtn').addEventListener('click', refreshJobs);

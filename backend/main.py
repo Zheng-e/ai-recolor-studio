@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -201,6 +202,135 @@ def create_job(
     ip = request.client.host if request.client else 'unknown'
     print(f'[{datetime.now():%m-%d %H:%M:%S}] [提交任务] {ip}, 商品={product_id or job_id}, 图片={len(saved_images)}, 颜色={colors_count}, 引擎={engine}{f", 模型={api_model}" if api_model else ""}')
     return {'job_id': job_id}
+
+
+_BATCH_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp'}
+
+
+def _parse_batch_files(
+    files: list[UploadFile],
+    file_paths_json: str,
+) -> dict[str, dict]:
+    path_map = json.loads(file_paths_json)
+    groups: dict[str, dict] = defaultdict(lambda: {'images': [], 'txts': []})
+
+    for idx_str, rel_path in path_map.items():
+        idx = int(idx_str)
+        if idx >= len(files):
+            continue
+        parts = Path(rel_path).parts
+        if len(parts) < 2:
+            continue
+        folder_name = parts[1] if len(parts) >= 3 else parts[0]
+        ext = Path(rel_path).suffix.lower()
+        if ext in _BATCH_IMAGE_EXTS:
+            groups[folder_name]['images'].append(files[idx])
+        elif ext == '.txt':
+            groups[folder_name]['txts'].append((Path(rel_path).stem, files[idx]))
+
+    result = {}
+    for folder_name, grp in groups.items():
+        txt_file = None
+        for stem, f in grp['txts']:
+            if stem == folder_name:
+                txt_file = f
+                break
+        if txt_file is None and grp['txts']:
+            txt_file = grp['txts'][0][1]
+        result[folder_name] = {'images': grp['images'], 'txt': txt_file}
+    return result
+
+
+@app.post('/api/jobs/batch')
+def create_batch_jobs(
+    request: Request,
+    file_paths: str = Form(...),
+    files: list[UploadFile] = File(...),
+    prompt_template: str = Form(''),
+    guidance: float = Form(DEFAULT_GUIDANCE),
+    steps: int = Form(DEFAULT_STEPS),
+    steps_8: int = Form(DEFAULT_STEPS_8),
+    enable_lora: bool = Form(False),
+    enable_8_step_lora: bool = Form(False),
+    target_width: int = Form(DEFAULT_TARGET_WIDTH),
+    target_height: int = Form(DEFAULT_TARGET_HEIGHT),
+    engine: str = Form('comfyui'),
+    api_model: str = Form(''),
+    moderation: str = Form(''),
+    manual_colors_text: str = Form(''),
+) -> dict:
+    groups = _parse_batch_files(list(files), file_paths)
+    if not groups:
+        raise HTTPException(status_code=400, detail='未发现有效的商品子文件夹')
+
+    job_ids = []
+    errors = []
+    upload_root = STORAGE_DIR / 'uploads'
+    upload_root.mkdir(parents=True, exist_ok=True)
+    ip = request.client.host if request.client else 'unknown'
+
+    for folder_name, grp in groups.items():
+        images = grp['images']
+        txt_file = grp['txt']
+        if not images:
+            errors.append({'folder': folder_name, 'error': '没有图片文件'})
+            continue
+        if not txt_file:
+            errors.append({'folder': folder_name, 'error': '缺少颜色定义 TXT 文件'})
+            continue
+
+        job_image_dir = None
+        try:
+            safe_pid = safe_name(folder_name, '') or f'batch_{int(time.time() * 1000)}'
+            job_image_dir = upload_root / safe_pid / str(int(time.time() * 1000))
+            job_image_dir.mkdir(parents=True, exist_ok=True)
+
+            saved_images = []
+            for index, img in enumerate(images):
+                original_name = Path(img.filename).name if img.filename else f'image_{index + 1}.png'
+                image_path = job_image_dir / safe_name(original_name, f'image_{index + 1}.png')
+                image_path.write_bytes(img.file.read())
+                saved_images.append(image_path)
+
+            txt_bytes = txt_file.file.read()
+            source = txt_file.filename or f'{folder_name}.txt'
+            colors_text = decode_text_bytes(txt_bytes, source=source)
+            if manual_colors_text.strip():
+                colors_text = f'{colors_text.rstrip()}\nCOLORS\n{manual_colors_text.strip()}'
+
+            job_id = RUNNER.submit(
+                product_id=folder_name,
+                garment_name='',
+                colors_text=colors_text,
+                image_paths=saved_images,
+                prompt_template=sanitize_prompt_template(prompt_template),
+                guidance=guidance,
+                steps=steps,
+                steps_8=steps_8,
+                enable_lora=enable_lora,
+                enable_8_step_lora=enable_8_step_lora,
+                target_width=target_width,
+                target_height=target_height,
+                engine=engine,
+                api_model=api_model,
+                moderation=moderation,
+            )
+            job_ids.append(job_id)
+            colors_count = len(parse_colors_text(colors_text))
+            print(f'[{datetime.now():%m-%d %H:%M:%S}] [批量提交] {ip}, 商品={folder_name}, 图片={len(saved_images)}, 颜色={colors_count}, 引擎={engine}')
+        except (ColorParseError, ValueError) as exc:
+            if job_image_dir:
+                shutil.rmtree(job_image_dir, ignore_errors=True)
+            errors.append({'folder': folder_name, 'error': str(exc)})
+        except Exception as exc:
+            if job_image_dir:
+                shutil.rmtree(job_image_dir, ignore_errors=True)
+            errors.append({'folder': folder_name, 'error': str(exc)})
+
+    if not job_ids and errors:
+        raise HTTPException(status_code=400, detail=f'所有子文件夹均失败：{errors[0]["error"]}')
+
+    return {'job_ids': job_ids, 'errors': errors}
 
 
 @app.get('/api/jobs')

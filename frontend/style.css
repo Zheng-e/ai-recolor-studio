@@ -168,6 +168,44 @@ button:hover, .link-btn:hover { filter: brightness(1.06); }
   margin-left: auto;
 }
 
+/* Batch Upload Preview */
+.batch-preview { margin-top: 10px; }
+.batch-folder-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid rgba(148, 163, 184, 0.10);
+  border-radius: 10px;
+  padding: 6px;
+}
+.batch-folder-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  transition: background 0.15s;
+}
+.batch-folder-item:hover { background: rgba(148, 163, 184, 0.06); }
+.batch-folder-item.batch-ok .batch-status { color: #4ade80; }
+.batch-folder-item.batch-error .batch-status { color: #f87171; }
+.batch-status { font-weight: 800; font-size: 15px; flex-shrink: 0; }
+.batch-folder-name { font-weight: 600; color: #e5eefb; flex-shrink: 0; }
+.batch-meta { color: #94a3b8; font-size: 12px; margin-left: auto; }
+.batch-summary {
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(96, 165, 250, 0.18);
+  border-radius: 10px;
+  font-size: 13px;
+  color: #93c5fd;
+  font-weight: 600;
+}
+.batch-upload-section > summary { list-style: none; cursor: pointer; }
+.batch-upload-section > summary::-webkit-details-marker { display: none; }
+.batch-upload-section > summary h3 { display: inline; }
+
 .results-preview {
   margin-top: 12px;
   border-top: 1px solid rgba(148, 163, 184, 0.10);
