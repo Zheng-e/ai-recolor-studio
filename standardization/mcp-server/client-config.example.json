@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "ai-recolor": {
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "D:\\AI改色-v2\\standardization\\mcp-server\\start_stdio.ps1"
+      ]
+    }
+  }
+}

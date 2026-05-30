@@ -1,0 +1,4 @@
+interface:
+  display_name: "AI 商品改色"
+  short_description: "识别颜色文件并提交、跟踪和下载完整的商品图片改色任务"
+  default_prompt: "使用 AI 改色流程处理商品图片，识别颜色文件，保护服装结构，并通过 MCP 提交任务和下载结果。"
