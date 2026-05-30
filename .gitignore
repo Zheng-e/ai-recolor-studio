@@ -34,5 +34,8 @@ run_server.bat
 .conda/
 .env
 
+# Codex 隔离工作区
+.worktrees/
+
 # API 密钥（禁止提交）
 api.txt
